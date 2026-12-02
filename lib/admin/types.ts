@@ -353,6 +353,8 @@ export type ExternalOrderDetail = {
   customerId: number | null;
   type: "EXTERNAL" | "INTERNAL";
   status: string;
+  /** Real backend order status; `status` may show FAILED when only the last payment failed. */
+  orderStatus?: string | null;
   quoteQueueStatus: AdminQuoteQueueStatus | null;
   operationalStatus: string;
   timelineType?: string | null;

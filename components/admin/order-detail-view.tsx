@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { useAdminLiveRefresh } from "@/hooks/use-admin-live-refresh";
 import { AdminConfirmDialog, AdminSectionSkeleton } from "@/components/admin/feedback-state";
+import { CancelReasonField, validateCancelReason } from "@/components/admin/cancel-reason-field";
 import { WhatsAppPhone } from "@/components/admin/whatsapp-link";
 import { adminApiFetch } from "@/lib/admin/api-client";
 import { formatMoney, humanizeOrderStatus, humanizePaymentMethod } from "@/lib/admin/format";
@@ -337,6 +338,8 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
   const [isRevertingStatus, setIsRevertingStatus] = useState(false);
   const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
+  const [cancelReason, setCancelReason] = useState("");
+  const [cancelReasonError, setCancelReasonError] = useState<string | null>(null);
   const [correctionDialogOpen, setCorrectionDialogOpen] = useState(false);
   const [correctionNote, setCorrectionNote] = useState("");
   const [isRequestingCorrection, setIsRequestingCorrection] = useState(false);
@@ -571,6 +574,8 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
       }
 
       if (action === "cancel-order") {
+        setCancelReason("");
+        setCancelReasonError(null);
         setCancelDialogOpen(true);
       }
     } catch (actionError) {
@@ -581,14 +586,26 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
   async function cancelOrder() {
     if (!detail) return;
 
+    const reasonError = validateCancelReason(cancelReason);
+    if (reasonError) {
+      setCancelReasonError(reasonError);
+      return;
+    }
+
     setIsCancelling(true);
+    setCancelReasonError(null);
     setError("");
     try {
-      await adminApiFetch(`/api/admin/orders/${detail.id}/cancel`, { method: "PUT" });
+      await adminApiFetch(`/api/admin/orders/${detail.id}/cancel`, {
+        method: "PUT",
+        body: JSON.stringify({ reason: cancelReason.trim() }),
+      });
       setCancelDialogOpen(false);
+      setCancelReason("");
       await refreshData();
     } catch (actionError) {
-      setError(actionError instanceof Error ? actionError.message : "Não foi possível cancelar este pedido.");
+      // Keep the dialog open so the error is shown next to the reason the admin typed.
+      setCancelReasonError(actionError instanceof Error ? actionError.message : "Não foi possível cancelar este pedido.");
     } finally {
       setIsCancelling(false);
     }
@@ -1888,7 +1905,18 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
           }
         }}
         onConfirm={() => void cancelOrder()}
-      />
+      >
+        <CancelReasonField
+          id="admin-cancel-reason"
+          value={cancelReason}
+          error={cancelReasonError}
+          disabled={isCancelling}
+          onChange={(value) => {
+            setCancelReason(value);
+            if (cancelReasonError) setCancelReasonError(null);
+          }}
+        />
+      </AdminConfirmDialog>
     </div>
   );
 }
