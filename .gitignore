@@ -53,3 +53,5 @@ next-env.d.ts
 *.err.log
 .claude/
 *.class
+# Repomix generated context
+repomix-output.xml
