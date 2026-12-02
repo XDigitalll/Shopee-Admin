@@ -684,6 +684,9 @@ export async function fetchOrderDetailBundle(request: NextRequest, id: string) {
     customerVerified: Boolean(order.customerEmail || order.primaryPhoneNumber),
     type: externalOrder ? "EXTERNAL" : "INTERNAL",
     status: effectiveOrderStatus,
+    // Real backend status: `status` above shows FAILED when the last payment failed, but actions
+    // such as cancel must follow the order's own state.
+    orderStatus: order.status ?? null,
     quoteQueueStatus: order.quoteQueueStatus ?? null,
     operationalStatus: order.operationalStatus ?? order.status ?? "UNDER_REVIEW",
     timelineType: order.timelineType ?? null,

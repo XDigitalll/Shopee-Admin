@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 
 import { AttentionDot } from "@/components/admin/attention-dot";
 import { AdminCardListSkeleton, AdminConfirmDialog, AdminFeedbackDock, AdminStateCard } from "@/components/admin/feedback-state";
+import { CancelReasonField, validateCancelReason } from "@/components/admin/cancel-reason-field";
 import { QuoteIcon } from "@/components/admin/icons";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { useAdminLiveRefresh } from "@/hooks/use-admin-live-refresh";
@@ -192,6 +193,8 @@ export function ExternalQuotesManagementView() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [selectedDetail, setSelectedDetail] = useState<AdminQuoteDetail | null>(null);
   const [confirmAction, setConfirmAction] = useState<"reject" | "discard" | null>(null);
+  const [rejectReason, setRejectReason] = useState("");
+  const [rejectReasonError, setRejectReasonError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: "success" | "error" | "loading"; message: string } | null>(null);
   const [shouldFocusActions, setShouldFocusActions] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -414,6 +417,8 @@ export function ExternalQuotesManagementView() {
       return;
     }
 
+    setRejectReason("");
+    setRejectReasonError(null);
     setConfirmAction(action);
     /*
     startTransition(async () => {
@@ -444,6 +449,14 @@ export function ExternalQuotesManagementView() {
       return;
     }
 
+    if (confirmAction === "reject") {
+      const reasonError = validateCancelReason(rejectReason);
+      if (reasonError) {
+        setRejectReasonError(reasonError);
+        return;
+      }
+    }
+
     startTransition(async () => {
       try {
         setFeedback({
@@ -455,7 +468,10 @@ export function ExternalQuotesManagementView() {
         });
 
         if (confirmAction === "reject") {
-          await adminApiFetch(`/api/admin/orders/${selectedDetail.id}/cancel`, { method: "PUT" });
+          await adminApiFetch(`/api/admin/orders/${selectedDetail.id}/cancel`, {
+            method: "PUT",
+            body: JSON.stringify({ reason: rejectReason.trim() }),
+          });
         }
 
         if (confirmAction === "discard") {
@@ -1003,7 +1019,20 @@ export function ExternalQuotesManagementView() {
           }
         }}
         onConfirm={() => void confirmDangerAction()}
-      />
+      >
+        {confirmAction === "reject" ? (
+          <CancelReasonField
+            id="admin-reject-reason"
+            value={rejectReason}
+            error={rejectReasonError}
+            disabled={isPending}
+            onChange={(value) => {
+              setRejectReason(value);
+              if (rejectReasonError) setRejectReasonError(null);
+            }}
+          />
+        ) : null}
+      </AdminConfirmDialog>
     </div>
   );
 }

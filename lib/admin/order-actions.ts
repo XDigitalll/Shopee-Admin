@@ -73,8 +73,9 @@ function canManageFinance(subject: OrderActionSubject) {
   return canPerform(subject, ["FINANCE_MANAGER", "ADMIN", "SUPER_ADMIN"]);
 }
 
+// Must match the backend: PUT /admin/orders/{id}/cancel requires AdminPermissions.CAN_MANAGE_ORDERS.
 function canCancelOrders(subject: OrderActionSubject) {
-  return canPerform(subject, ["ORDER_MANAGER", "CUSTOMER_SUPPORT", "ADMIN", "SUPER_ADMIN"]);
+  return canPerform(subject, ["ORDER_MANAGER", "ADMIN", "SUPER_ADMIN"]);
 }
 
 function getStatus(order: OrderLike) {
@@ -145,7 +146,9 @@ export function getAvailableOrderActions(
   const detailSurface = options.surface === "detail";
 
   if (TERMINAL_STATUSES.has(status) || TERMINAL_STATUSES.has(uiStatus)) {
-    return [];
+    // A failed PaySuite payment is displayed as FAILED while the backend order is still
+    // e.g. PENDING_PAYMENT; that order can still be cancelled (addCancelAction checks the real status).
+    return addCancelAction(actions, order, currentUser, detailSurface);
   }
 
   if (pickupOrder) {
