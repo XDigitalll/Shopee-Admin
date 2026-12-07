@@ -87,6 +87,7 @@ const sections = [
         roles: ["FINANCE_MANAGER", "ADMIN", "SUPER_ADMIN"],
       },
       { module: "finance", label: "Transações PaySuite", href: "/admin/finance/paysuite", icon: WalletIcon, roles: ["FINANCE_MANAGER", "ADMIN", "SUPER_ADMIN"] },
+      { module: "finance", label: "Pendências financeiras", href: "/admin/finance/approvals", icon: WalletIcon, roles: ["FINANCE_MANAGER", "ADMIN", "SUPER_ADMIN"] },
       { module: "finance", label: "Finanças", href: "/admin/finance", icon: ChartIcon, roles: ["FINANCE_MANAGER", "ADMIN", "SUPER_ADMIN"], exact: true },
       { module: "coupons", label: "Cupões", href: "/admin/coupons", icon: WalletIcon, roles: ["FINANCE_MANAGER", "CRM_MANAGER", "ADMIN", "SUPER_ADMIN"] },
     ] satisfies SidebarItem[],
@@ -120,6 +121,7 @@ const sections = [
 const superAdminSection = [
   { module: "adminManagement", label: "Gestao de admins", href: "/admin/super-admin/admins", icon: ShieldIcon },
   { module: "audit", label: "Logs & Auditoria", href: "/admin/super-admin/audit", icon: LockIcon },
+  { module: "audit", label: "Comunicações (Outbox)", href: "/admin/super-admin/communications", icon: ShieldIcon },
 ] satisfies SidebarItem[];
 
 function ChangePasswordModal({

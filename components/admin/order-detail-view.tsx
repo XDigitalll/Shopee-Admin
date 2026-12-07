@@ -8,6 +8,7 @@ import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { useAdminLiveRefresh } from "@/hooks/use-admin-live-refresh";
 import { AdminConfirmDialog, AdminSectionSkeleton } from "@/components/admin/feedback-state";
 import { CancelReasonField, validateCancelReason } from "@/components/admin/cancel-reason-field";
+import { OrderProductsPanel } from "@/components/admin/billing/order-products-panel";
 import { WhatsAppPhone } from "@/components/admin/whatsapp-link";
 import { adminApiFetch } from "@/lib/admin/api-client";
 import { formatMoney, humanizeOrderStatus, humanizePaymentMethod } from "@/lib/admin/format";
@@ -1090,6 +1091,8 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
               </div>
             ) : null}
           </section>
+
+          {externalOrder ? <OrderProductsPanel orderId={orderId} /> : null}
 
           <section className="admin-card p-4 sm:p-6">
             <div className="mb-5">

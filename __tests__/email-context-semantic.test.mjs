@@ -181,15 +181,18 @@ describe("email communication context — semantic safety", () => {
       assert.match(stepsFor, /EXTERNAL_STEPS/);
     });
 
-    it("progressBar text branches on orderType — INTERNAL uses preparation text", () => {
+    it("progressBar reads its text from the email data — INTERNAL copy says preparation", () => {
       const timeline = readEmail("StatusTimeline.java");
       const progressBar = timeline.slice(
         timeline.indexOf("public static String progressBar"),
         timeline.indexOf("\n    }", timeline.indexOf("public static String progressBar")) + 5,
       );
-      assert.match(progressBar, /preparado para entrega/);
-      assert.match(progressBar, /caminho de Mocambique/);
+      assert.match(progressBar, /data\.progressText\(\)/);
       assert.match(progressBar, /isInternal/);
+      const resolver = readEmail("EmailCopyResolver.java");
+      const copy = resolver.slice(resolver.indexOf("public String progressBarText()"));
+      assert.match(copy, /isInternalOrder\(\)\s*\? "O teu pedido esta a ser preparado para entrega\."/);
+      assert.match(copy, /caminho de Mocambique/);
     });
   });
 
@@ -241,14 +244,14 @@ describe("email communication context — semantic safety", () => {
       assert.match(method, /resolver\.humanMessage/);
     });
 
-    it("orderEmail() passes orderType as last arg to OrderEmailData", () => {
+    it("orderEmail() passes orderType to OrderEmailData", () => {
       const service = readService("EmailService.java");
       const method = service.slice(
         service.indexOf("private String orderEmail(String customerName, Long orderId, OrderStatus fallbackStatus, String ctaLabel"),
         service.indexOf("return OrderTransactionalEmail.render", service.indexOf("private String orderEmail(String customerName, Long orderId, OrderStatus fallbackStatus, String ctaLabel")),
       );
       assert.match(method, /new OrderEmailData\(/);
-      assert.match(method, /orderType\)/);
+      assert.match(method, /progress\(statusKey\),\s*orderType,/);
     });
 
     it("sendInternalCodOrderCreated uses orderEmail() — no longer the html() fallback", () => {

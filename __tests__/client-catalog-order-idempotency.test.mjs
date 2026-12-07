@@ -23,6 +23,6 @@ describe("catalog order idempotency path", () => {
     assert.match(page, /headers: \{ "Idempotency-Key": catalogOrderKeyRef\.current \}/);
     const catchBlock = page.slice(page.indexOf("} catch (err)"), page.indexOf("return;", page.indexOf("} catch (err)")));
     assert.doesNotMatch(catchBlock, /catalogOrderKeyRef\.current = null/);
-    assert.match(page, /router\.push\(order\.paymentUrl/);
+    assert.match(page, /router\.push\(quoteRequired \? "\/orders" : order\.paymentUrl \|\| `\/orders\/\$\{order\.id\}\/payment`\)/);
   });
 });

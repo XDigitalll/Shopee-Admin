@@ -22,8 +22,8 @@ export function hasPermission(subject: PermissionSubject, module: AdminModule) {
 }
 
 export function hasRoutePermission(subject: PermissionSubject, pathname: string) {
-  const module = getModuleForPath(pathname);
-  return module ? hasPermission(subject, module) : true;
+  const routeModule = getModuleForPath(pathname);
+  return routeModule ? hasPermission(subject, routeModule) : true;
 }
 
 export function canPerform(subject: PermissionSubject, allowedRoles: readonly AdminRole[]) {

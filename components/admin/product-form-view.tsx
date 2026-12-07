@@ -2444,7 +2444,7 @@ export function ProductFormView({ productId }: ProductFormViewProps) {
                   </div>
                   {variantBuilderType === "MODEL" && (
                     <div className="mt-3 rounded-2xl border border-[var(--color-border)] bg-[var(--color-background-tertiary)] px-4 py-3 text-sm text-[var(--color-text-secondary)]">
-                      Depois de escrever os modelos e clicar em "Gerar variantes", cada linha tera a coluna Imagem com o botao "Upload" para carregar a foto desse modelo.
+                      Depois de escrever os modelos e clicar em &quot;Gerar variantes&quot;, cada linha tera a coluna Imagem com o botao &quot;Upload&quot; para carregar a foto desse modelo.
                     </div>
                   )}
                   {(variantBuilderType === "COLOR" || variantBuilderType === "COLOR_SIZE") && (

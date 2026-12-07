@@ -17,10 +17,10 @@ describe("client home catalog choices", () => {
 
     assert.match(source, /catalogImage, fetchCatalogProducts, fetchFeaturedCatalogProducts/);
     assert.match(source, /function CatalogHomeCard\(\{ product \}: \{ product: CatalogProduct \}\)/);
-    assert.match(source, /ESCOLHAS DA SHOPEEMZ/);
+    assert.match(source, /\{MADE_TO_ORDER\.label\}/);
     assert.match(source, /Produtos selecionados para encomenda/);
-    assert.match(source, /Compra produtos escolhidos pela ShopeeMz com preço final em Meticais\./);
-    assert.match(source, /Ver todas as Escolhas/);
+    assert.match(source, /Escolhidos pela ShopeeMz\. Encomendamos para ti, com preço final em Meticais\./);
+    assert.match(source, /Ver todos os produtos por encomenda/);
     assert.match(source, /Ver produto/);
     assert.match(source, /href=\{`\/catalogo\/\$\{product\.slug\}`\}/);
     assert.doesNotMatch(source, /CatalogGrid/);

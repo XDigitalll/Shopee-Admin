@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { writeFileSync } from "node:fs";
 
 const source = readFileSync(join(process.cwd(), "lib/admin/specification-parser.ts"), "utf8")
+  .replace(/\r\n/g, "\n")
   .replace(/export function mergeSpecificationRows[\s\S]*?\n\}/g, "")
   .replace(/export type ParsedSpecificationRow = \{[\s\S]*?\};\n/g, "")
   .replace(/export type DuplicateResolution = [^\n]+;\n/g, "")
