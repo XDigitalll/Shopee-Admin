@@ -60,6 +60,9 @@ describe("catalog imported product pricing", () => {
     assert.match(service, /shippingRouteService\.getActive\(request\.routeId\(\)\)/);
     assert.match(service, /exchangeRateService\.getActiveRate\(baseCurrency, CurrencyCode\.MZN\)/);
     assert.match(service, /pricingCalculationService\.calculateRouteQuote\(quote\)/);
-    assert.match(service, /product\.setFinalPrice\(totals\.totalMzn\(\)\)/);
+    assert.match(service, /totals\.shippingMzn\(\)/);
+    assert.match(service, /totals\.customsMzn\(\)/);
+    assert.match(service, /totals\.siteMzn\(\)/);
+    assert.match(service, /product\.setFinalPrice\(money\(productMzn\.add\(shipping\)\.add\(customs\)\.add\(commission\)\)\)/);
   });
 });

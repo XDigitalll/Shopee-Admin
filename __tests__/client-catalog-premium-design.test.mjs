@@ -27,35 +27,35 @@ describe("client catalog premium design", () => {
 
   it("aligns catalog cards with local product card proportions and deduplicates products", () => {
     const card = readClient("components/catalog/catalog-card.tsx");
+    const sharedCard = readClient("components/products/shared-product-card.tsx");
+    const paths = readClient("lib/shopping-paths.ts");
     const home = readClient("app/page.tsx");
     const listing = readClient("app/(client)/catalogo/page.tsx");
 
-    assert.match(card, /aspect-square/);
-    assert.match(card, /Por encomenda/);
+    assert.match(card, /<SharedProductCard/);
+    assert.match(sharedCard, /aspect-square/);
+    assert.match(card, /MADE_TO_ORDER\.label/);
+    assert.match(paths, /label: "Por encomenda"/);
     assert.match(card, /Ver produto/);
-    assert.match(card, /mt-auto pt-3/);
+    assert.match(sharedCard, /mt-auto pt-1/);
     assert.doesNotMatch(card, /CatalogOrderButton/);
     assert.match(home, /new Map\(products\.map\(\(product\) => \[product\.id \|\| product\.slug, product\]\)\)/);
     assert.match(listing, /new Map\(nextProducts\.map\(\(product\) => \[product\.id \|\| product\.slug, product\]\)\)/);
   });
 
-  it("renders premium catalog detail controls, translated specs and semantic variant sorting", () => {
-    const details = readClient("components/catalog/catalog-details.tsx");
-    const gallery = readClient("components/catalog/catalog-gallery.tsx");
+  it("renders the catalog detail through the shared product page with gallery, quantity and review tabs", () => {
+    const details = readClient("app/(client)/store/[id]/page.tsx");
     const detailPage = readClient("app/(client)/catalogo/[slug]/page.tsx");
 
-    assert.match(details, /const specificationLabels/);
-    assert.match(details, /soleType: "Tipo de sola"/);
-    assert.match(details, /function semanticSort\(values: string\[\]\)/);
-    assert.match(details, /Number\(a\.replace\(",", "\."\)\)/);
+    assert.match(detailPage, /<ProductDetailPage source="catalog" \/>/);
+    assert.match(details, /Características incluídas/);
+    assert.match(details, /label: "Especificações"/);
     assert.match(details, /Quantidade/);
-    assert.match(details, /Seleciona as opções obrigatórias|CatalogOrderButton/);
-    assert.match(details, /role="tab"/);
-    assert.match(details, /Ainda não existem avaliações/);
-    assert.match(gallery, /aria-label="Imagem anterior"/);
-    assert.match(gallery, /onPointerDown/);
-    assert.match(gallery, /overflow-x-auto/);
-    assert.match(detailPage, /lg:grid-cols-\[1fr_420px\] xl:grid-cols-\[1fr_460px\]/);
-    assert.match(detailPage, /Tentar novamente/);
+    assert.match(details, /data-missing=\{isMissing \? "true" : undefined\}/);
+    assert.match(details, /label: "Avaliações"/);
+    assert.match(details, /Ainda não há avaliações para este produto\./);
+    assert.match(details, /onPointerDown=\{handleImageSwipeStart\}/);
+    assert.match(details, /overflow-x-auto/);
+    assert.match(details, /lg:grid-cols-\[1fr_420px\] xl:grid-cols-\[1fr_460px\]/);
   });
 });

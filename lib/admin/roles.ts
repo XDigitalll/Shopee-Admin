@@ -199,10 +199,13 @@ export const ROUTE_ACCESS_RULES: Array<{
   { pattern: /^\/admin\/customers$/, module: "customers" },
   { pattern: /^\/admin\/finance$/, module: "finance" },
   { pattern: /^\/admin\/finance\/paysuite$/, module: "finance" },
+  { pattern: /^\/admin\/finance\/approvals$/, module: "finance" },
+  { pattern: /^\/admin\/finance\/orders\/\d+$/, module: "finance" },
   { pattern: /^\/admin\/coupons$/, module: "coupons" },
   { pattern: /^\/admin\/super-admin\/admins$/, module: "adminManagement" },
   { pattern: /^\/admin\/super-admin\/roles$/, module: "roleManagement" },
   { pattern: /^\/admin\/super-admin\/audit$/, module: "audit" },
+  { pattern: /^\/admin\/super-admin\/communications$/, module: "audit" },
   { pattern: /^\/admin\/login$/, module: null },
   { pattern: /^\/admin\/unauthorized$/, module: null },
 ];

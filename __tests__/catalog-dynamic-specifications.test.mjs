@@ -53,16 +53,18 @@ describe("catalog dynamic specifications and variants", () => {
   });
 
   it("requires client variant selection before sending a catalog order", () => {
-    const details = read("components/catalog/catalog-details.tsx", clientRoot);
-    const button = read("components/catalog/catalog-order-button.tsx", clientRoot);
+    // A página de catálogo reutiliza a página de produto da loja (source="catalog").
+    const catalogRoute = read("app/(client)/catalogo/[slug]/page.tsx", clientRoot);
+    const details = read("app/(client)/store/[id]/page.tsx", clientRoot);
     const externalOrder = read("app/(client)/orders/external/new/page.tsx", clientRoot);
     const catalog = read("lib/catalog.ts", clientRoot);
 
     assert.match(catalog, /variants\?: CatalogProductVariantDefinition\[\]/);
     assert.match(catalog, /selectedVariants/);
-    assert.match(details, /missingVariant/);
-    assert.match(details, /Seleciona \$\{missingVariant\.label\.toLowerCase\(\)\} antes de encomendar\./);
-    assert.match(button, /disabledReason/);
+    assert.match(catalogRoute, /<ProductDetailPage source="catalog" \/>/);
+    assert.match(details, /const missingSelectorKeys = selectorKeys\.filter\(\(key\) => !selectedAttrValues\[key\]\)/);
+    assert.match(details, /if \(!product \|\| !ensureSelections\(\)\) return;/);
+    assert.match(details, /selectedVariants: selectedAttrValues/);
     assert.match(externalOrder, /selectedCatalogVariants/);
     assert.match(externalOrder, /selectedVariants: selectedCatalogVariants/);
   });
