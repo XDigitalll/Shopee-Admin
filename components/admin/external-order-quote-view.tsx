@@ -11,6 +11,7 @@ import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { adminApiFetch } from "@/lib/admin/api-client";
 import { formatDate, formatMoney, humanizeOrderStatus } from "@/lib/admin/format";
 import { buildOrderWhatsAppMessage } from "@/lib/admin/whatsapp";
+import { describeRequestPhotos } from "@/lib/admin/order-request-photos";
 import { canManageFinance, canManageOrders } from "@/lib/admin/permissions";
 import type {
   ExchangeRate,
@@ -729,6 +730,8 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
     : detail.requestScreenshotUrl
       ? [detail.requestScreenshotUrl]
       : [];
+  // A que produto pertence cada foto, lido do texto do pedido (ver lib/admin/order-request-photos.ts).
+  const screenshotLabels = describeRequestPhotos(detail.originalRawMessage, screenshotUrls.length);
   const pendingClarification =
     Boolean(detail.needsClarification) || detail.activeClarificationRequest?.status === "PENDING";
   const answeredClarification =
@@ -923,9 +926,12 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img
                           src={url}
-                          alt={`Foto ${index + 1} enviada pelo cliente`}
+                          alt={`${screenshotLabels[index]?.label ?? `Foto ${index + 1}`} enviada pelo cliente`}
                           className="h-52 w-full object-contain"
                         />
+                        <span className="block border-t border-[var(--color-border)] px-3 py-2 text-xs font-semibold text-[var(--color-text-primary)]">
+                          {screenshotLabels[index]?.label ?? `Foto ${index + 1}`}
+                        </span>
                       </a>
                     ))}
                   </div>
