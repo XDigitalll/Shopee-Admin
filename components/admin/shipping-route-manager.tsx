@@ -22,6 +22,8 @@ type Feedback = { tone: "success" | "error"; message: string } | null;
 type RouteFilter = "all" | "active" | "inactive";
 
 const inputClass = "admin-input h-11 w-full rounded-2xl px-3 py-2 text-sm";
+// .admin-input traz um padding vertical grande que, numa caixa de 44 px, corta o texto dos <select>.
+const selectClass = `${inputClass} !py-0 leading-normal`;
 const FILTERS: { id: RouteFilter; label: string }[] = [
   { id: "all", label: "Todas" },
   { id: "active", label: "Activas" },
@@ -240,13 +242,13 @@ export function ShippingRouteManager({
             ) : null}
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Origem" htmlFor="route-originLocationId" error={errors.originLocationId}>
-                <select id="route-originLocationId" className={inputClass} value={form.originLocationId} onChange={(e) => update({ originLocationId: e.target.value })} {...invalid("originLocationId")}>
+                <select id="route-originLocationId" className={selectClass} value={form.originLocationId} onChange={(e) => update({ originLocationId: e.target.value })} {...invalid("originLocationId")}>
                   <option value="">Escolher…</option>
                   {locationOptions.map((location) => <option key={location.id} value={location.id}>{location.label}</option>)}
                 </select>
               </Field>
               <Field label="Destino" htmlFor="route-destinationLocationId" error={errors.destinationLocationId}>
-                <select id="route-destinationLocationId" className={inputClass} value={form.destinationLocationId} onChange={(e) => update({ destinationLocationId: e.target.value })} {...invalid("destinationLocationId")}>
+                <select id="route-destinationLocationId" className={selectClass} value={form.destinationLocationId} onChange={(e) => update({ destinationLocationId: e.target.value })} {...invalid("destinationLocationId")}>
                   <option value="">Escolher…</option>
                   {locationOptions.filter((location) => String(location.id) !== form.originLocationId).map((location) => <option key={location.id} value={location.id}>{location.label}</option>)}
                 </select>
@@ -270,7 +272,7 @@ export function ShippingRouteManager({
           <Step number={2} title="Custos">
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Moeda do envio" htmlFor="route-currencyCode" error={errors.currencyCode}>
-                <select id="route-currencyCode" className={inputClass} value={form.currencyCode} onChange={(e) => update({ currencyCode: e.target.value })} {...invalid("currencyCode")}>
+                <select id="route-currencyCode" className={selectClass} value={form.currencyCode} onChange={(e) => update({ currencyCode: e.target.value })} {...invalid("currencyCode")}>
                   {currencyOptions.map((code) => <option key={code} value={code}>{code}</option>)}
                 </select>
               </Field>
@@ -278,7 +280,7 @@ export function ShippingRouteManager({
                 <input id="route-shippingFee" className={inputClass} inputMode="decimal" value={form.shippingFee} onChange={(e) => update({ shippingFee: e.target.value })} placeholder="100" {...invalid("shippingFee")} />
               </Field>
               <Field label="Alfândega: tipo" htmlFor="route-customsType">
-                <select id="route-customsType" className={inputClass} value={form.customsType} onChange={(e) => update({ customsType: e.target.value as RouteFormValues["customsType"] })}>
+                <select id="route-customsType" className={selectClass} value={form.customsType} onChange={(e) => update({ customsType: e.target.value as RouteFormValues["customsType"] })}>
                   <option value="PERCENT">Percentagem do produto</option>
                   <option value="FIXED">Valor fixo em MZN</option>
                 </select>
