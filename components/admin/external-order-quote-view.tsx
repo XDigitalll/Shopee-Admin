@@ -12,6 +12,17 @@ import { adminApiFetch } from "@/lib/admin/api-client";
 import { formatDate, formatMoney, humanizeOrderStatus } from "@/lib/admin/format";
 import { buildOrderWhatsAppMessage } from "@/lib/admin/whatsapp";
 import { describeRequestPhotos } from "@/lib/admin/order-request-photos";
+import type { OrderLine } from "@/lib/admin/billing";
+import {
+  activeQuoteLines,
+  firstLineWithoutPrice,
+  initialLinePrices,
+  lineStoreLabel,
+  linesBaseAmount,
+  quotesPerProduct,
+  toQuoteLinePrices,
+  type LinePrices,
+} from "@/lib/admin/quote-lines";
 import { canManageFinance, canManageOrders } from "@/lib/admin/permissions";
 import type {
   ExchangeRate,
@@ -241,6 +252,22 @@ function buildDraft(
   });
 }
 
+// Produtos (linhas) do pedido. Se o pedido falhar, a cotacao continua com o valor unico (como antes).
+async function fetchActiveQuoteLines(orderId: string): Promise<OrderLine[]> {
+  try {
+    return activeQuoteLines(await adminApiFetch<OrderLine[]>(`/api/admin/billing/orders/${orderId}/external-lines`));
+  } catch {
+    return [];
+  }
+}
+
+// Com varios produtos, o valor dos produtos e a soma dos precos de cada um (o mesmo calculo do backend).
+function withLinePrices(draft: ExternalOrderDraft, lines: OrderLine[]): ExternalOrderDraft {
+  if (!quotesPerProduct(lines)) return draft;
+  const linePrices = initialLinePrices(lines, draft.linePrices);
+  return withComputedTotals({ ...draft, linePrices, baseAmount: linesBaseAmount(lines, linePrices) });
+}
+
 function normalizeDraft(
   rawDraft: ExternalOrderDraft | null,
   detail: ExternalOrderDetail,
@@ -281,6 +308,8 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
   const [detail, setDetail] = useState<ExternalOrderDetail | null>(null);
   const [history, setHistory] = useState<OrderHistoryEntry[]>([]);
   const [draft, setDraft] = useState<ExternalOrderDraft | null>(null);
+  // Produtos (linhas) do pedido. Com mais de um, a cotacao e feita por produto.
+  const [quoteLines, setQuoteLines] = useState<OrderLine[]>([]);
   const [quoteOptions, setQuoteOptions] = useState<QuoteOptionsResponse | null>(null);
   const [activeRate, setActiveRate] = useState<ExchangeRate | null>(null);
   const [activeRateError, setActiveRateError] = useState("");
@@ -314,23 +343,28 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
   const canUseManualExchangeRate = canManageFinance(profile);
 
   async function refreshQuoteData() {
-    const [detailPayload, historyPayload, defaultsPayload, optionsPayload] = await Promise.all([
+    const [detailPayload, historyPayload, defaultsPayload, optionsPayload, linesPayload] = await Promise.all([
       adminApiFetch<ExternalOrderDetail>(`/api/admin/orders/${orderId}`),
       adminApiFetch<OrderHistoryEntry[]>(`/api/admin/orders/${orderId}/history`),
       adminApiFetch<QuoteDefaultsResponse>("/api/admin/orders/quote-defaults"),
       adminApiFetch<QuoteOptionsResponse>("/api/admin/quotes/options"),
+      fetchActiveQuoteLines(orderId),
     ]);
 
     setDetail(detailPayload);
     setHistory(historyPayload);
     setQuoteOptions(optionsPayload);
+    setQuoteLines(linesPayload);
     setDraft((currentDraft) =>
-      currentDraft
-        ? withComputedTotals({
-            ...normalizeDraft(detailPayload.quoteDraft, detailPayload, defaultsPayload),
-            ...currentDraft,
-          })
-        : normalizeDraft(detailPayload.quoteDraft, detailPayload, defaultsPayload)
+      withLinePrices(
+        currentDraft
+          ? withComputedTotals({
+              ...normalizeDraft(detailPayload.quoteDraft, detailPayload, defaultsPayload),
+              ...currentDraft,
+            })
+          : normalizeDraft(detailPayload.quoteDraft, detailPayload, defaultsPayload),
+        linesPayload
+      )
     );
     setError("");
   }
@@ -342,18 +376,20 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
 
     async function load() {
       try {
-        const [detailPayload, historyPayload, defaultsPayload, optionsPayload] = await Promise.all([
+        const [detailPayload, historyPayload, defaultsPayload, optionsPayload, linesPayload] = await Promise.all([
           adminApiFetch<ExternalOrderDetail>(`/api/admin/orders/${orderId}`),
           adminApiFetch<OrderHistoryEntry[]>(`/api/admin/orders/${orderId}/history`),
           adminApiFetch<QuoteDefaultsResponse>("/api/admin/orders/quote-defaults"),
           adminApiFetch<QuoteOptionsResponse>("/api/admin/quotes/options"),
+          fetchActiveQuoteLines(orderId),
         ]);
 
         if (!cancelled) {
           setDetail(detailPayload);
           setHistory(historyPayload);
           setQuoteOptions(optionsPayload);
-          setDraft(normalizeDraft(detailPayload.quoteDraft, detailPayload, defaultsPayload));
+          setQuoteLines(linesPayload);
+          setDraft(withLinePrices(normalizeDraft(detailPayload.quoteDraft, detailPayload, defaultsPayload), linesPayload));
           setError("");
         }
       } catch (loadError) {
@@ -437,6 +473,14 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
     const timer = window.setTimeout(() => setClarificationToast(""), 3500);
     return () => window.clearTimeout(timer);
   }, [clarificationToast]);
+
+  function updateLinePrice(lineId: number, value: number) {
+    setDraft((current) => {
+      if (!current) return current;
+      const linePrices: LinePrices = { ...(current.linePrices ?? {}), [String(lineId)]: value };
+      return withComputedTotals({ ...current, linePrices, baseAmount: linesBaseAmount(quoteLines, linePrices) });
+    });
+  }
 
   function updateDraft(next: Partial<ExternalOrderDraft>) {
     setDraft((current) => {
@@ -621,6 +665,11 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
         validityDate: buildAutomaticValidityDate(),
       };
 
+      if (perProduct) {
+        payload.lines = toQuoteLinePrices(quoteLines, draft.linePrices ?? {});
+        payload.baseAmount = linesBaseAmount(quoteLines, draft.linePrices ?? {});
+      }
+
       if (useManualExchangeRate) {
         payload.exchangeRate = exchangeRateToUse;
       }
@@ -732,6 +781,7 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
       : [];
   // A que produto pertence cada foto, lido do texto do pedido (ver lib/admin/order-request-photos.ts).
   const screenshotLabels = describeRequestPhotos(detail.originalRawMessage, screenshotUrls.length);
+  const perProduct = quotesPerProduct(quoteLines);
   const pendingClarification =
     Boolean(detail.needsClarification) || detail.activeClarificationRequest?.status === "PENDING";
   const answeredClarification =
@@ -773,6 +823,13 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
 
     if (!selectedRoute) {
       return "Seleciona uma rota de transporte.";
+    }
+
+    if (perProduct) {
+      const missing = firstLineWithoutPrice(quoteLines, draft.linePrices ?? {});
+      if (missing) {
+        return `Indica o preco do produto ${missing.lineNo}.`;
+      }
     }
 
     if (!Number(draft.baseAmount || 0) || Number(draft.baseAmount || 0) <= 0) {
@@ -897,6 +954,10 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
               <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--color-danger)]">
                 Pedido enviado pelo cliente
               </p>
+              {perProduct ? (
+                <QuoteProductCards lines={quoteLines} />
+              ) : (
+              <>
               <div className="mt-4 grid gap-3 md:grid-cols-[minmax(0,1fr)_160px]">
                 <div className="rounded-2xl bg-[var(--color-background-secondary)] px-4 py-3">
                   <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[var(--color-text-secondary)]">Detalhes</p>
@@ -951,6 +1012,8 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
                   Abrir link
                 </a>
               </div>
+              </>
+              )}
               {detail.detectedLinks?.length ? (
                 <div className="mt-3 rounded-2xl bg-[var(--color-background-secondary)] px-4 py-3">
                   <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[var(--color-text-secondary)]">
@@ -1316,24 +1379,65 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
                 ) : null}
               </div>
 
-              <label className="block">
-                <span className="mb-2 block text-sm font-medium text-[var(--color-text-secondary)]">
-                  Valor do produto na moeda de origem
-                </span>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={formatInputNumber(draft.baseAmount)}
-                  onChange={(event) =>
-                    updateDraft({ baseAmount: Number(event.target.value || 0) })
-                  }
-                  className={compactNumberInputClass}
-                />
-                <p className="mt-2 text-xs text-[var(--color-text-secondary)]">
-                  Equivale a {formatMoney(summary.productValue)} com a taxa ativa.
-                </p>
-              </label>
+              {perProduct ? (
+                <fieldset className="min-w-0">
+                  <legend className="mb-2 block text-sm font-medium text-[var(--color-text-secondary)]">
+                    Preco de cada produto (unidade, em {selectedCurrency})
+                  </legend>
+                  <div className="space-y-2">
+                    {quoteLines.map((line) => {
+                      const unit = Number(draft.linePrices?.[String(line.id)] || 0);
+                      return (
+                        <label key={line.id} className="block rounded-2xl bg-[var(--color-background-secondary)] px-3 py-2">
+                          <span className="flex items-center justify-between gap-2 text-xs font-semibold text-[var(--color-text-primary)]">
+                            <span className="min-w-0 truncate">
+                              Produto {line.lineNo} · {lineStoreLabel(line.store)}
+                            </span>
+                            <span className="shrink-0 text-[var(--color-text-secondary)]">x {line.quantity}</span>
+                          </span>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            aria-label={`Preco do produto ${line.lineNo}`}
+                            value={formatInputNumber(unit)}
+                            onChange={(event) => updateLinePrice(line.id, Number(event.target.value || 0))}
+                            className={`${compactNumberInputClass} mt-1`}
+                          />
+                          {unit > 0 && line.quantity > 1 ? (
+                            <span className="mt-1 block text-xs text-[var(--color-text-secondary)]">
+                              {line.quantity} x {unit} = {Math.round(unit * line.quantity * 100) / 100} {selectedCurrency}
+                            </span>
+                          ) : null}
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <p className="mt-2 text-xs text-[var(--color-text-secondary)]">
+                    Produtos: {draft.baseAmount} {selectedCurrency} · equivale a {formatMoney(summary.productValue)} com a taxa ativa.
+                    O envio e as taxas abaixo sao do pedido inteiro.
+                  </p>
+                </fieldset>
+              ) : (
+                <label className="block">
+                  <span className="mb-2 block text-sm font-medium text-[var(--color-text-secondary)]">
+                    Valor do produto na moeda de origem
+                  </span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={formatInputNumber(draft.baseAmount)}
+                    onChange={(event) =>
+                      updateDraft({ baseAmount: Number(event.target.value || 0) })
+                    }
+                    className={compactNumberInputClass}
+                  />
+                  <p className="mt-2 text-xs text-[var(--color-text-secondary)]">
+                    Equivale a {formatMoney(summary.productValue)} com a taxa ativa.
+                  </p>
+                </label>
+              )}
 
               <label className="block">
                 <span className="mb-2 block text-sm font-medium text-[var(--color-text-secondary)]">
@@ -2148,5 +2252,65 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** Produtos do pedido, cada um com loja, quantidade, descricao, link e as suas fotos. */
+function QuoteProductCards({ lines }: { lines: OrderLine[] }) {
+  return (
+    <ol className="mt-4 grid gap-3 lg:grid-cols-2">
+      {lines.map((line) => {
+        const photos = line.photoUrls ?? [];
+        return (
+          <li key={line.id} className="min-w-0 rounded-2xl bg-[var(--color-background-secondary)] px-4 py-3">
+            <div className="flex items-start justify-between gap-3">
+              <p className="min-w-0 break-words text-sm font-semibold text-[var(--color-text-primary)]">
+                <span className="text-[var(--color-danger)]">Produto {line.lineNo}</span> · {lineStoreLabel(line.store)}
+              </p>
+              <span className="shrink-0 rounded-full border border-[var(--color-border)] px-2.5 py-0.5 text-xs font-semibold text-[var(--color-text-secondary)]">
+                x {line.quantity}
+              </span>
+            </div>
+            {line.description ? (
+              <p className="mt-2 whitespace-pre-wrap break-words text-sm text-[var(--color-text-primary)]">{line.description}</p>
+            ) : null}
+            {line.link ? (
+              <a
+                href={line.link}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-2 block truncate text-sm font-semibold text-[var(--color-danger)]"
+              >
+                {line.link}
+              </a>
+            ) : (
+              <p className="mt-2 text-xs text-[var(--color-text-secondary)]">Sem link</p>
+            )}
+            {photos.length ? (
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                {photos.map((url, index) => (
+                  <a
+                    key={`${url}-${index}`}
+                    href={url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="block overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-background-tertiary)]"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={url}
+                      alt={`Foto ${index + 1} do produto ${line.lineNo}`}
+                      className="h-36 w-full object-contain"
+                    />
+                  </a>
+                ))}
+              </div>
+            ) : (
+              <p className="mt-2 text-xs text-[var(--color-text-secondary)]">Sem fotos neste produto</p>
+            )}
+          </li>
+        );
+      })}
+    </ol>
   );
 }

@@ -313,6 +313,8 @@ export type ExternalOrderDraft = {
   totalFinal: number;
   notes: string;
   validityDate: string;
+  /** Cotacao por produto: preco unitario (moeda de origem) por id da linha. Fica guardado no rascunho. */
+  linePrices?: Record<string, number>;
 };
 
 export type QuoteDefaultsResponse = {
@@ -516,6 +518,8 @@ export type QuoteSubmissionPayload = {
   urgentAmount?: number;
   notes: string;
   validityDate: string;
+  /** Cotacao por produto: o backend calcula baseAmount = soma de preco x quantidade. */
+  lines?: { lineId: number; unitPrice: number }[];
 };
 
 export type QuoteSendOptions = {

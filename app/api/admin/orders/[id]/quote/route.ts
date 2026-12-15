@@ -20,7 +20,7 @@ type ExistingOrderResponse = {
 };
 
 function normalizePayload(payload: QuoteSubmissionPayload) {
-  const normalized: Record<string, number | string | null> = {
+  const normalized: Record<string, number | string | null | { lineId: number; unitPrice: number }[]> = {
     baseAmount: Number(payload.baseAmount || 0),
     routeId: payload.routeId ?? null,
     shippingFee: Number(payload.shippingFee || 0),
@@ -36,6 +36,11 @@ function normalizePayload(payload: QuoteSubmissionPayload) {
 
   if (payload.exchangeRate != null) {
     normalized.exchangeRate = Number(payload.exchangeRate || 0);
+  }
+
+  // Cotacao por produto: preco unitario de cada produto (o backend recalcula o valor dos produtos).
+  if (Array.isArray(payload.lines) && payload.lines.length) {
+    normalized.lines = payload.lines.map((line) => ({ lineId: Number(line.lineId), unitPrice: Number(line.unitPrice || 0) }));
   }
 
   return normalized;
