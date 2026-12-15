@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState, useTransition } from "react"
 import { usePathname, useRouter } from "next/navigation";
 
 import { AttentionDot } from "@/components/admin/attention-dot";
+import { CourierCashReminder } from "@/components/admin/courier-cash-reminder";
 import { WhatsAppLink, WhatsAppPhone } from "@/components/admin/whatsapp-link";
 import {
   AdminBanner,
@@ -17,7 +18,7 @@ import {
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { useAdminLiveRefresh } from "@/hooks/use-admin-live-refresh";
 import { adminApiFetch } from "@/lib/admin/api-client";
-import { formatMoney, formatRelativePercent, humanizeRole } from "@/lib/admin/format";
+import { formatMoney, humanizeRole } from "@/lib/admin/format";
 import { buildPhoneHref, buildWhatsAppUrl } from "@/lib/admin/whatsapp";
 import { isDeliveryActionRequired } from "@/lib/admin/operational-queue";
 import { canManageDelivery } from "@/lib/admin/permissions";
@@ -38,6 +39,7 @@ const DELIVERY_TABS = [
   { href: "/admin/delivery/pending", label: "No escritorio" },
   { href: "/admin/delivery/active", label: "Em entrega" },
   { href: "/admin/delivery/history", label: "Historico" },
+  { href: "/admin/delivery/cash", label: "Dinheiro em mao" },
 ];
 
 const ISSUE_OPTIONS = [
@@ -49,13 +51,10 @@ const ISSUE_OPTIONS = [
 
 const CLIENT_APP_URL = (process.env.NEXT_PUBLIC_CLIENT_URL || "http://localhost:3000").replace(/\/$/, "");
 const READY_FOR_DELIVERY_STATUSES = new Set(["READY_FOR_DELIVERY", "DELIVERY_FAILED"]);
-const ESTIMATED_DELIVERY_PRESETS = [
-  { label: "30 min", minutes: 30 },
-  { label: "45 min", minutes: 45 },
-  { label: "1h", minutes: 60 },
-  { label: "1h 30", minutes: 90 },
-  { label: "2h", minutes: 120 },
-];
+// O backend guarda o tempo estimado em HORAS INTEIRAS (Order.estimatedDeliveryTime, Integer).
+// Fraccoes (30 min = 0.5) eram arredondadas para 0 pelo Spring, por isso so se escolhem horas.
+const ESTIMATED_DELIVERY_HOUR_PRESETS = [1, 2, 3, 4, 6];
+const MAX_ESTIMATED_DELIVERY_HOURS = 72;
 
 type FeedbackState = {
   tone: "success" | "error" | "loading";
@@ -130,6 +129,13 @@ function formatDuration(minutes: number | null | undefined) {
   return remaining > 0 ? `${hours}h ${remaining}m` : `${hours}h`;
 }
 
+// Taxa de sucesso e uma percentagem absoluta (0-100), nao uma variacao: sem sinal "+".
+function formatSuccessRate(value: number | null | undefined) {
+  const rate = Number(value ?? 0);
+  if (!Number.isFinite(rate)) return "0%";
+  return `${Number.isInteger(rate) ? rate : rate.toFixed(1)}%`;
+}
+
 function formatSmartDate(value: string | null | undefined) {
   if (!value) {
     return "Pendente";
@@ -185,6 +191,8 @@ function resolveDeliveryChargeBreakdown(order: DeliveryActiveOrder) {
 function isDeliveryPaymentResolved(order: DeliveryActiveOrder) {
   const paymentStatus = String(order.paymentStatus ?? "").toUpperCase();
   const deliveryPaymentStatus = String(order.deliveryPaymentStatus ?? "").toUpperCase();
+  // Encomenda ja paga: o pagamento principal esta pago, mas a taxa de entrega so conta quando recebida.
+  if (order.deliveryFeePrepaid) return ["RECEIVED", "WAIVED"].includes(deliveryPaymentStatus);
   return ["SUCCESS", "VALIDATED", "CONFIRMED", "APPROVED", "COD_COLLECTED", "RECEIVED", "PAID"].includes(paymentStatus)
     || ["RECEIVED", "WAIVED", "PAID", "CONFIRMED"].includes(deliveryPaymentStatus);
 }
@@ -273,35 +281,13 @@ function buildCsv(rows: string[][]) {
     .join("\n");
 }
 
-function parseEstimatedDeliveryMinutes(value: string | null | undefined) {
+function parseEstimatedDeliveryHours(value: string | null | undefined) {
   const hours = Number(value ?? 0);
   if (!Number.isFinite(hours) || hours <= 0) {
     return 0;
   }
-  return Math.round(hours * 60);
-}
-
-function formatEstimatedDeliveryValue(totalMinutes: number) {
-  if (!Number.isFinite(totalMinutes) || totalMinutes <= 0) {
-    return "";
-  }
-  const hours = totalMinutes / 60;
-  return Number.isInteger(hours) ? String(hours) : String(Number(hours.toFixed(2)));
-}
-
-function getEstimatedDeliveryParts(value: string | null | undefined) {
-  const totalMinutes = parseEstimatedDeliveryMinutes(value);
-  return {
-    totalMinutes,
-    hours: Math.floor(totalMinutes / 60),
-    minutes: totalMinutes % 60,
-  };
-}
-
-function combineEstimatedDeliveryParts(hours: number, minutes: number) {
-  const safeHours = Number.isFinite(hours) ? Math.max(0, Math.min(72, Math.floor(hours))) : 0;
-  const safeMinutes = Number.isFinite(minutes) ? Math.max(0, Math.min(59, Math.floor(minutes))) : 0;
-  return formatEstimatedDeliveryValue(safeHours * 60 + safeMinutes);
+  // Valores antigos com fraccao (ex.: 0.75) arredondam para cima: nunca prometer menos do que 1 hora.
+  return Math.min(MAX_ESTIMATED_DELIVERY_HOURS, Math.ceil(hours));
 }
 
 function isReadyForDeliveryStatus(status: string | null | undefined) {
@@ -322,7 +308,7 @@ function exportCsv(filename: string, rows: string[][]) {
   URL.revokeObjectURL(url);
 }
 
-function DeliveryPageFrame({
+export function DeliveryPageFrame({
   eyebrow,
   title,
   description,
@@ -338,34 +324,41 @@ function DeliveryPageFrame({
   const pathname = usePathname();
   const { effectiveRole, profile } = useAdminAuth();
   const deliveryTabs = effectiveRole === "DELIVERY_DRIVER"
-    ? DELIVERY_TABS.filter((tab) => tab.href === "/admin/delivery/pending" || tab.href === "/admin/delivery/active" || tab.href === "/admin/delivery/history")
+    ? DELIVERY_TABS.filter((tab) => tab.href !== "/admin/delivery")
     : DELIVERY_TABS;
   const canManageDrivers = canManageDelivery(profile);
 
+  const tabClass = (active: boolean) =>
+    `shrink-0 rounded-full border px-3.5 py-2 text-sm font-semibold transition sm:px-4 ${
+      active
+        ? "border-[#E8431A] bg-[rgba(232,67,26,0.16)] text-[#FF8066] shadow-[0_10px_24px_rgba(232,67,26,0.12)]"
+        : "border-[var(--color-border)] bg-[var(--color-background-secondary)] text-[var(--color-text-secondary)] hover:border-[rgba(232,67,26,0.28)] hover:text-[var(--color-danger)]"
+    }`;
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       <section className="admin-card overflow-hidden">
-        <div className="flex flex-col gap-5 border-b border-[var(--color-border)] px-6 py-6 xl:flex-row xl:items-center xl:justify-between">
+        <div className="flex flex-col gap-4 border-b border-[var(--color-border)] px-4 py-4 sm:gap-5 sm:px-6 sm:py-6 xl:flex-row xl:items-center xl:justify-between">
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.22em] text-[var(--color-danger)]">{eyebrow}</p>
-            <h1 className="mt-2 font-[family-name:var(--font-sora)] text-3xl font-semibold text-[var(--color-text-primary)]">
+            <h1 className="mt-1.5 font-[family-name:var(--font-sora)] text-2xl font-semibold text-[var(--color-text-primary)] sm:mt-2 sm:text-3xl">
               {title}
             </h1>
-            <p className="mt-2 max-w-3xl text-sm text-[var(--color-text-secondary)]">{description}</p>
+            <p className="mt-1.5 max-w-3xl text-sm text-[var(--color-text-secondary)] sm:mt-2">{description}</p>
           </div>
-          {actions ? <div className="flex flex-wrap gap-3">{actions}</div> : null}
+          {actions ? (
+            <div className="flex flex-wrap gap-2 sm:gap-3 [&>*]:min-h-11 [&>*]:flex-1 [&>*]:justify-center sm:[&>*]:flex-none">{actions}</div>
+          ) : null}
         </div>
-        <div className="px-6 py-5">
-          <div className="flex flex-wrap gap-2">
+        {/* No telemovel os separadores ficam numa linha que desliza para o lado. */}
+        <nav aria-label="Seccoes de entregas" className="px-4 py-3 sm:px-6 sm:py-5">
+          <div className="-mx-4 flex gap-2 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 [&::-webkit-scrollbar]:hidden">
             {deliveryTabs.map((tab) => (
               <Link
                 key={tab.href}
                 href={tab.href}
-                className={`rounded-full border px-4 py-2 text-sm font-semibold transition ${
-                  pathname === tab.href
-                    ? "border-[#E8431A] bg-[rgba(232,67,26,0.16)] text-[#FF8066] shadow-[0_10px_24px_rgba(232,67,26,0.12)]"
-                    : "border-[var(--color-border)] bg-[var(--color-background-secondary)] text-[var(--color-text-secondary)] hover:border-[rgba(232,67,26,0.28)] hover:text-[var(--color-danger)]"
-                }`}
+                aria-current={pathname === tab.href ? "page" : undefined}
+                className={tabClass(pathname === tab.href)}
               >
                 {tab.label}
               </Link>
@@ -373,17 +366,14 @@ function DeliveryPageFrame({
             {canManageDrivers ? (
               <Link
                 href="/admin/delivery/drivers"
-                className={`rounded-full border px-4 py-2 text-sm font-semibold transition ${
-                  pathname === "/admin/delivery/drivers"
-                    ? "border-[#E8431A] bg-[rgba(232,67,26,0.16)] text-[#FF8066] shadow-[0_10px_24px_rgba(232,67,26,0.12)]"
-                    : "border-[var(--color-border)] bg-[var(--color-background-secondary)] text-[var(--color-text-secondary)] hover:border-[rgba(232,67,26,0.28)] hover:text-[var(--color-danger)]"
-                }`}
+                aria-current={pathname === "/admin/delivery/drivers" ? "page" : undefined}
+                className={tabClass(pathname === "/admin/delivery/drivers")}
               >
                 Estafetas
               </Link>
             ) : null}
           </div>
-        </div>
+        </nav>
       </section>
 
       {children}
@@ -403,12 +393,12 @@ function StatCard({
   accent: string;
 }) {
   return (
-    <div className="admin-card p-5">
-      <p className="text-sm text-[var(--color-text-secondary)]">{label}</p>
-      <p className="mt-4 font-[family-name:var(--font-sora)] text-4xl font-semibold" style={{ color: accent }}>
+    <div className="admin-card h-full p-4 sm:p-5">
+      <p className="text-xs text-[var(--color-text-secondary)] sm:text-sm">{label}</p>
+      <p className="mt-2 font-[family-name:var(--font-sora)] text-3xl font-semibold sm:mt-4 sm:text-4xl" style={{ color: accent }}>
         {value}
       </p>
-      <p className="mt-3 text-sm text-[var(--color-text-secondary)]">{helper}</p>
+      <p className="mt-3 hidden text-sm text-[var(--color-text-secondary)] sm:block">{helper}</p>
     </div>
   );
 }
@@ -467,20 +457,20 @@ function DeliveryMap({ orders }: { orders: DeliveryActiveOrder[] }) {
 
 function ActiveDeliveriesList({ orders }: { orders: DeliveryActiveOrder[] }) {
   return (
-    <div className="admin-card p-5">
+    <div className="admin-card p-4 sm:p-5">
       <div className="flex items-center justify-between gap-3">
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--color-danger)]">Rotas em curso</p>
           <h2 className="mt-2 font-[family-name:var(--font-sora)] text-xl font-semibold">Lista de entregas activas</h2>
         </div>
-        <Link href="/admin/delivery/active" className="text-sm font-semibold text-[var(--color-danger)]">
+        <Link href="/admin/delivery/active" className="inline-flex min-h-10 shrink-0 items-center text-sm font-semibold text-[var(--color-danger)]">
           Ver tudo
         </Link>
       </div>
 
       <div className="mt-5 space-y-3">
         {orders.slice(0, 5).map((order) => (
-          <article key={order.id} className="rounded-[24px] border border-[var(--color-border)] bg-[var(--color-background-secondary)] p-4">
+          <article key={order.id} className="rounded-[20px] border border-[var(--color-border)] bg-[var(--color-background-secondary)] p-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <p className="font-[family-name:var(--font-sora)] text-lg font-semibold text-[var(--color-text-primary)]">{order.number}</p>
@@ -491,12 +481,10 @@ function ActiveDeliveriesList({ orders }: { orders: DeliveryActiveOrder[] }) {
                 {formatDuration(order.elapsedMinutes)}
               </span>
             </div>
-            <div className="mt-3">
-              <DeliveryAddressDetails order={order} compact />
-            </div>
+            <DeliveryAddressSummary address={order.address} />
             <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
               <span className="text-sm font-semibold text-[var(--color-text-primary)]">{formatMoney(order.deliveryFee ?? 0)}</span>
-              <Link href="/admin/delivery/active" className="rounded-full border border-[var(--color-border)] px-3 py-1.5 text-xs font-semibold text-[var(--color-danger)]">
+              <Link href="/admin/delivery/active" className="inline-flex min-h-10 items-center rounded-full border border-[var(--color-border)] px-4 text-xs font-semibold text-[var(--color-danger)]">
                 Acompanhar
               </Link>
             </div>
@@ -625,9 +613,19 @@ export function DeliveryDashboardView() {
         </>
       }
     >
-      {error ? <AdminBanner message={error} tone="error" /> : null}
+      {error && !stats ? (
+        <AdminStateCard
+          tone="error"
+          title="Nao foi possivel carregar as entregas"
+          message={error}
+          action={<button type="button" onClick={() => void loadData(false)} className="admin-button-danger min-h-11 justify-center">Tentar de novo</button>}
+        />
+      ) : null}
+      {error && stats ? <AdminBanner message={error} tone="error" /> : null}
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      {stats ? (
+      <>
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <Link href="/admin/delivery/pending" className="block">
           <StatCard label="No escritorio aguardando" value={String(stats?.awaitingAtOffice ?? 0)} helper="Abrir lista para taxar e atribuir estafeta." accent="#E8431A" />
         </Link>
@@ -635,17 +633,17 @@ export function DeliveryDashboardView() {
           <StatCard label="Em entrega agora" value={String(stats?.activeNow ?? 0)} helper="Abrir lista de rotas activas." accent="#0F766E" />
         </Link>
         <StatCard label="Entregues hoje" value={String(stats?.deliveredToday ?? 0)} helper="Fechos confirmados desde a meia-noite." accent="#639922" />
-        <StatCard label="Taxa de sucesso" value={formatRelativePercent(stats?.successRate ?? 0)} helper="Entregas concluídas sem problema reportado." accent="#1D4ED8" />
+        <StatCard label="Taxa de sucesso" value={formatSuccessRate(stats?.successRate)} helper="Entregas concluídas sem problema reportado." accent="#1D4ED8" />
       </div>
 
-      <div className="grid gap-6 xl:grid-cols-2">
-        <div className="admin-card p-5">
+      <div className="grid gap-4 sm:gap-6 xl:grid-cols-2">
+        <div className="admin-card p-4 sm:p-5">
           <div className="flex items-center justify-between gap-3">
             <div>
               <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--color-danger)]">Prioridade imediata</p>
               <h2 className="mt-2 font-[family-name:var(--font-sora)] text-xl font-semibold">Pendentes no escritorio</h2>
             </div>
-            <Link href="/admin/delivery/pending" className="text-sm font-semibold text-[var(--color-danger)]">
+            <Link href="/admin/delivery/pending" className="inline-flex min-h-10 shrink-0 items-center text-sm font-semibold text-[var(--color-danger)]">
               Ver tudo
             </Link>
           </div>
@@ -654,7 +652,7 @@ export function DeliveryDashboardView() {
               const needsAttention = isDeliveryActionRequired(order);
               return (
               <div key={order.id} className={`relative rounded-[24px] border border-[var(--color-border)] bg-[var(--color-background-secondary)] p-4 ${needsAttention ? "ring-1 ring-[rgba(249,115,22,0.18)]" : ""}`}>
-                {needsAttention ? <AttentionDot className="absolute right-4 top-4" label="Entrega ainda precisa de acao" /> : null}
+                {needsAttention ? <AttentionDot className="absolute right-4 top-4 max-lg:hidden" label="Entrega ainda precisa de acao" /> : null}
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <p className="inline-flex items-center gap-2 font-[family-name:var(--font-sora)] text-lg font-semibold text-[var(--color-text-primary)]">
@@ -667,10 +665,8 @@ export function DeliveryDashboardView() {
                     {order.deliveryFee ? "Preco definido" : "Falta taxar"}
                   </span>
                 </div>
-                <div className="mt-3">
-                  <DeliveryAddressDetails order={order} compact />
-                </div>
-                <div className="mt-4 flex flex-wrap gap-2">
+                <DeliveryAddressSummary address={order.address} />
+                <div className="mt-3 flex flex-wrap gap-2">
                   {(order.items.length > 0 ? order.items.slice(0, 3).map((i) => i.productName) : order.itemsSummary.slice(0, 3)).map((name) => (
                     <span key={name} className="rounded-full bg-[var(--color-background-tertiary)] px-3 py-1 text-xs font-medium text-[var(--color-text-secondary)]">
                       {name}
@@ -689,14 +685,43 @@ export function DeliveryDashboardView() {
         <ActiveDeliveriesList orders={active} />
       </div>
 
-      <DeliveryMap orders={active} />
+      <div className="hidden md:block">
+        <DeliveryMap orders={active} />
+      </div>
+      </>
+      ) : null}
     </DeliveryPageFrame>
   );
 }
 
+const ITEM_ORIGIN_LABELS: Record<string, string> = {
+  LOCAL_STOCK: "Stock local",
+  EXTERNAL_ORDER: "Compra externa",
+};
+
 function OrderItemsTable({ items }: { items: DeliveryOrderItem[] }) {
   return (
-    <div className="overflow-hidden rounded-[20px] border border-[var(--color-border)]">
+    <>
+      {/* Telemovel: lista simples, sem colunas cortadas. */}
+      <ul className="divide-y divide-[var(--color-border)] rounded-[20px] border border-[var(--color-border)] sm:hidden">
+        {items.map((item, index) => (
+          <li key={item.productCode ?? index} className="flex items-start justify-between gap-3 px-3 py-2.5">
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-[var(--color-text-primary)]">
+                <span className="text-[var(--color-text-secondary)]">{item.quantity}× </span>
+                {item.productName}
+              </p>
+              <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)]">
+                {[item.productCode, ITEM_ORIGIN_LABELS[item.originType] ?? item.originType].filter(Boolean).join(" · ")}
+              </p>
+            </div>
+            <span className="shrink-0 text-sm font-semibold text-[var(--color-text-primary)]">
+              {item.subtotal != null ? formatMoney(item.subtotal) : "--"}
+            </span>
+          </li>
+        ))}
+      </ul>
+    <div className="hidden overflow-hidden rounded-[20px] border border-[var(--color-border)] sm:block">
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-[var(--color-border)] bg-[var(--color-background-secondary)]">
@@ -716,7 +741,7 @@ function OrderItemsTable({ items }: { items: DeliveryOrderItem[] }) {
                   <p className="text-xs text-[var(--color-text-secondary)]">{item.productCode}</p>
                 ) : null}
               </td>
-              <td className="px-4 py-2 text-xs font-semibold text-[var(--color-text-secondary)]">{item.originType}</td>
+              <td className="px-4 py-2 text-xs font-semibold text-[var(--color-text-secondary)]">{ITEM_ORIGIN_LABELS[item.originType] ?? item.originType}</td>
               <td className="px-4 py-2 text-center text-[var(--color-text-secondary)]">{item.quantity}</td>
               <td className="px-4 py-2 text-right text-[var(--color-text-secondary)]">
                 {item.unitPrice != null ? formatMoney(item.unitPrice) : "--"}
@@ -729,6 +754,7 @@ function OrderItemsTable({ items }: { items: DeliveryOrderItem[] }) {
         </tbody>
       </table>
     </div>
+    </>
   );
 }
 
@@ -760,7 +786,6 @@ function DeliveryAddressDetails({
     !order.deliveryStreet ||
     !order.deliveryReference;
   const rows = [
-    ["Telefone", phone],
     ["Rua / Av.", order.deliveryStreet],
     ["Numero da casa", order.houseNumber],
     ["Bairro", order.deliveryNeighborhood],
@@ -768,93 +793,82 @@ function DeliveryAddressDetails({
     ["Referencia", order.deliveryReference],
   ].filter(([, value]) => Boolean(value));
 
+  const actionClass =
+    "inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-background-secondary)] px-2 text-xs font-semibold text-[var(--color-text-primary)] transition hover:border-[rgba(232,67,26,0.35)]";
+
   return (
-    <div className={`rounded-[20px] border border-[var(--color-border)] bg-[var(--color-background-tertiary)] ${compact ? "p-3" : "p-4"}`}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--color-danger)]">Contacto e morada</p>
-        {order.googleMapsLink ? (
-          <a
-            href={order.googleMapsLink}
-            target="_blank"
-            rel="noreferrer"
-            className="rounded-full border border-[var(--color-border)] px-3 py-1.5 text-xs font-semibold text-[var(--color-danger)]"
-          >
-            Abrir Google Maps
-          </a>
-        ) : (
-          <span className="rounded-full border border-[var(--color-border)] px-3 py-1.5 text-xs font-semibold text-[var(--color-text-tertiary)]">
-            Google Maps nao informado
-          </span>
-        )}
-      </div>
-      <p className="mt-3 text-sm font-medium text-[var(--color-text-primary)]">{order.address}</p>
-      {rows.length > 0 ? (
-        <dl className="mt-3 grid gap-2 sm:grid-cols-2">
-          {rows.map(([label, value]) => (
-            <div key={label} className="rounded-2xl bg-[var(--color-background-secondary)] px-3 py-2">
-              <dt className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-text-secondary)]">{label}</dt>
-              <dd className="mt-1 text-sm font-semibold text-[var(--color-text-primary)]">
-                {label === "Telefone" && phone ? (
-                  <WhatsAppPhone phone={phone} className="text-[var(--color-danger)]" />
-                ) : (
-                  value
-                )}
-              </dd>
-            </div>
-          ))}
-        </dl>
-      ) : null}
+    <div className={`rounded-[20px] border border-[var(--color-border)] bg-[var(--color-background-tertiary)] ${compact ? "p-3" : "p-3 sm:p-4"}`}>
+      <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[var(--color-danger)]">Contacto e morada</p>
+      <p className="mt-2 text-sm font-medium leading-6 text-[var(--color-text-primary)]">{order.address}</p>
+      {phone ? (
+        <p className="mt-1 text-sm font-semibold">
+          <WhatsAppPhone phone={phone} className="text-[var(--color-danger)]" />
+        </p>
+      ) : (
+        <p className="mt-1 text-xs text-[var(--color-text-tertiary)]">Sem telefone registado.</p>
+      )}
+
       {missingAddress ? (
-        <div className="mt-4 rounded-2xl border border-[rgba(248,113,113,0.35)] bg-[rgba(248,113,113,0.08)] p-3">
+        <div className="mt-3 rounded-2xl border border-[rgba(248,113,113,0.35)] bg-[rgba(248,113,113,0.08)] p-3">
           <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[var(--color-danger)]">Morada pendente</p>
           <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
             O cliente ainda nao confirmou todos os dados. Quando a encomenda aparecer em Meus pedidos, ele tera o botao para preencher a morada.
           </p>
-          <div className="mt-3 flex flex-wrap gap-2">
-            {phone ? (
-              <a
-                href={`tel:${phone}`}
-                className="inline-flex rounded-full bg-[var(--color-danger)] px-3 py-2 text-xs font-semibold text-white"
-              >
-                Ligar cliente
-              </a>
-            ) : null}
-            {whatsappAddressUrl ? (
-              <a
-                href={whatsappAddressUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex rounded-full border border-[var(--color-border)] px-3 py-2 text-xs font-semibold text-[var(--color-text-primary)]"
-              >
-                Pedir endereco por WhatsApp
-              </a>
-            ) : null}
-          </div>
         </div>
-      ) : phone || whatsappArrivalUrl ? (
-        <div className="mt-4 flex flex-wrap gap-2">
-          {phone ? (
-            <a
-              href={`tel:${phone}`}
-              className="inline-flex rounded-full bg-[var(--color-danger)] px-3 py-2 text-xs font-semibold text-white"
-            >
-              Ligar cliente
-            </a>
-          ) : null}
-          {whatsappArrivalUrl ? (
-            <a
-              href={whatsappArrivalUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex rounded-full border border-[var(--color-border)] px-3 py-2 text-xs font-semibold text-[var(--color-text-primary)]"
-            >
-              Informar chegada por WhatsApp
-            </a>
-          ) : null}
-        </div>
+      ) : null}
+
+      {/* Accoes principais: tres botoes do tamanho de um dedo, lado a lado tambem no telemovel. */}
+      <div className="mt-3 grid grid-cols-3 gap-2">
+        {phone ? (
+          <a href={`tel:${phone}`} className={`${actionClass} border-transparent bg-[var(--color-danger)] text-white`} aria-label="Ligar cliente">
+            Ligar
+          </a>
+        ) : (
+          <span className={`${actionClass} opacity-45`} aria-disabled="true">Ligar</span>
+        )}
+        {missingAddress && whatsappAddressUrl ? (
+          <a href={whatsappAddressUrl} target="_blank" rel="noreferrer" className={actionClass} aria-label="Pedir endereco por WhatsApp">
+            Pedir morada
+          </a>
+        ) : whatsappArrivalUrl ? (
+          <a href={whatsappArrivalUrl} target="_blank" rel="noreferrer" className={actionClass} aria-label="Informar chegada por WhatsApp">
+            WhatsApp
+          </a>
+        ) : (
+          <span className={`${actionClass} opacity-45`} aria-disabled="true">WhatsApp</span>
+        )}
+        {order.googleMapsLink ? (
+          <a href={order.googleMapsLink} target="_blank" rel="noreferrer" className={`${actionClass} text-[var(--color-danger)]`} aria-label="Abrir Google Maps">
+            Mapa
+          </a>
+        ) : (
+          <span className={`${actionClass} text-[var(--color-text-tertiary)]`} title="Google Maps nao informado">Sem mapa</span>
+        )}
+      </div>
+
+      {!compact && rows.length > 0 ? (
+        <details className="group mt-3">
+          <summary className="cursor-pointer list-none text-xs font-semibold text-[var(--color-text-secondary)] underline-offset-2 hover:underline">
+            <span className="group-open:hidden">Ver morada por campos</span>
+            <span className="hidden group-open:inline">Esconder campos</span>
+          </summary>
+          <dl className="mt-2 grid grid-cols-2 gap-2">
+            {rows.map(([label, value]) => (
+              <div key={label} className={`rounded-2xl bg-[var(--color-background-secondary)] px-3 py-2 ${label === "Referencia" ? "col-span-2" : ""}`}>
+                <dt className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--color-text-secondary)]">{label}</dt>
+                <dd className="mt-0.5 text-sm font-semibold text-[var(--color-text-primary)] [overflow-wrap:anywhere]">{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </details>
       ) : null}
     </div>
   );
+}
+
+// Resumo de uma linha usado na visao geral: os detalhes e as accoes ficam nas paginas proprias.
+function DeliveryAddressSummary({ address }: { address: string }) {
+  return <p className="mt-2 line-clamp-2 text-sm text-[var(--color-text-secondary)]">{address}</p>;
 }
 
 export function DeliveryPendingView() {
@@ -865,6 +879,7 @@ export function DeliveryPendingView() {
   const [feedback, setFeedback] = useState<FeedbackState>(null);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [loadError, setLoadError] = useState("");
   const driverMode = effectiveRole === "DELIVERY_DRIVER";
 
   const loadData = useCallback(async (background = false) => {
@@ -879,15 +894,13 @@ export function DeliveryPendingView() {
         const next = createInitialPendingForms(ordersPayload);
         return Object.keys(current).length > 0 ? { ...next, ...current } : next;
       });
+      setLoadError("");
       if (!background) {
         setFeedback(null);
       }
     } catch (loadError) {
       if (!background) {
-        setFeedback({
-          tone: "error",
-          message: loadError instanceof Error ? loadError.message : "Nao foi possivel carregar a fila do escritorio.",
-        });
+        setLoadError(loadError instanceof Error ? loadError.message : "Nao foi possivel carregar a fila do escritorio.");
       }
     } finally {
       if (!background) {
@@ -918,35 +931,23 @@ export function DeliveryPendingView() {
     }));
   }
 
-  function updateEstimatedDeliveryPart(orderId: number, part: "hours" | "minutes", value: string) {
-    const current = getEstimatedDeliveryParts(forms[orderId]?.estimatedDeliveryTime);
-    const numericValue = Number(value);
-    const nextHours = part === "hours" ? numericValue : current.hours;
-    const nextMinutes = part === "minutes" ? numericValue : current.minutes;
-
-    updateForm(orderId, {
-      estimatedDeliveryTime: combineEstimatedDeliveryParts(nextHours, nextMinutes),
-    });
-  }
-
-  function setEstimatedDeliveryPreset(orderId: number, minutes: number) {
-    updateForm(orderId, {
-      estimatedDeliveryTime: formatEstimatedDeliveryValue(minutes),
-    });
+  function setEstimatedDeliveryHours(orderId: number, value: string) {
+    const hours = parseEstimatedDeliveryHours(value);
+    updateForm(orderId, { estimatedDeliveryTime: hours > 0 ? String(hours) : "" });
   }
 
   async function defineFee(order: DeliveryPendingOrder) {
     if (!isReadyForDeliveryStatus(order.status)) {
       setFeedback({
         tone: "error",
-        message: `${order.number} ainda nao esta pronto para entrega. Aguarda o estado READY_FOR_DELIVERY.`,
+        message: `${order.number} ainda nao esta pronto para entrega. Aguarda que a equipa de pedidos o marque como pronto.`,
       });
       return;
     }
 
     const form = forms[order.id];
     const fee = Number(form?.deliveryFee ?? 0);
-    const estimatedDeliveryMinutes = parseEstimatedDeliveryMinutes(form?.estimatedDeliveryTime);
+    const estimatedDeliveryHours = parseEstimatedDeliveryHours(form?.estimatedDeliveryTime);
     if (!Number.isFinite(fee) || fee <= 0) {
       setFeedback({ tone: "error", message: `Define um preco de entrega valido para ${order.number}.` });
       return;
@@ -959,7 +960,7 @@ export function DeliveryPendingView() {
         method: "PUT",
         body: JSON.stringify({
           deliveryFee: fee,
-          estimatedDeliveryTime: estimatedDeliveryMinutes > 0 ? estimatedDeliveryMinutes / 60 : null,
+          estimatedDeliveryTime: estimatedDeliveryHours > 0 ? estimatedDeliveryHours : null,
           notes: form?.notes?.trim() || null,
         }),
       });
@@ -1082,12 +1083,19 @@ export function DeliveryPendingView() {
       title={driverMode ? "Encomendas para pegar" : "Pedidos prontos para sair"}
       description={driverMode
         ? "Ve as encomendas disponiveis no escritorio, pega uma para ti, define a taxa e inicia a viagem."
-        : "Define o preco local, avisa o cliente, atribui o estafeta e so depois liberta a entrega para OUT_FOR_DELIVERY."}
+        : "Define o preco local, avisa o cliente, atribui o estafeta e so depois manda a encomenda para a rua."}
       actions={<Link href="/admin/delivery/active" className="admin-button-muted">Ver entregas activas</Link>}
     >
       <AdminFeedbackDock feedback={feedback} onClose={() => setFeedback(null)} />
 
-      {orders.length === 0 ? (
+      {loadError && orders.length === 0 ? (
+        <AdminStateCard
+          tone="error"
+          title="Nao foi possivel carregar os pedidos"
+          message={`${loadError} A lista pode nao estar vazia: tenta de novo.`}
+          action={<button type="button" onClick={() => void loadData(false)} className="admin-button-danger min-h-11 justify-center">Tentar de novo</button>}
+        />
+      ) : orders.length === 0 ? (
         <AdminStateCard
           title={driverMode ? "Sem encomendas disponiveis" : "Sem pedidos no escritorio"}
           message={driverMode ? "Nao ha encomendas no escritorio para pegar neste momento." : "Nao ha encomendas prontas para entrega a aguardar taxa ou saida local."}
@@ -1101,7 +1109,7 @@ export function DeliveryPendingView() {
               notes: "",
               driverId: "",
             };
-            const estimatedDeliveryParts = getEstimatedDeliveryParts(form.estimatedDeliveryTime);
+            const estimatedDeliveryHours = parseEstimatedDeliveryHours(form.estimatedDeliveryTime);
             const isRetry = (order.deliveryAttempt ?? 1) > 1;
             const isReadyForDelivery = isReadyForDeliveryStatus(order.status);
             const hasFee = Number(order.deliveryFee ?? Number(form.deliveryFee || 0)) > 0;
@@ -1126,10 +1134,9 @@ export function DeliveryPendingView() {
                         : "";
 
             return (
-              <section key={order.id} className={`admin-card relative p-5 ${!canStart ? "ring-1 ring-[rgba(249,115,22,0.18)]" : ""}`}>
-                {!canStart ? <AttentionDot className="absolute right-5 top-5" label="Falta concluir taxa ou estafeta" /> : null}
+              <section key={order.id} className={`admin-card relative p-4 sm:p-5 ${!canStart ? "ring-1 ring-[rgba(249,115,22,0.18)]" : ""}`}>
                 <div className="flex flex-col gap-5 xl:flex-row xl:items-start xl:justify-between">
-                  <div className="space-y-3">
+                  <div className="min-w-0 flex-1 space-y-3">
                     <div className="flex flex-wrap items-center gap-3">
                       <span className="rounded-full bg-[rgba(232,67,26,0.1)] px-3 py-1 text-xs font-semibold text-[var(--color-danger)]">
                         {!canStart ? <AttentionDot label="Falta concluir taxa ou estafeta" className="mr-2 h-2.5 w-2.5" /> : null}
@@ -1179,28 +1186,28 @@ export function DeliveryPendingView() {
                         ))}
                       </div>
                     ) : null}
-                    <div className="grid gap-3 rounded-[20px] border border-[var(--color-border)] bg-[var(--color-background-secondary)] p-4 text-sm sm:grid-cols-3">
+                    <div className="grid grid-cols-3 gap-2 rounded-[20px] border border-[var(--color-border)] bg-[var(--color-background-secondary)] p-3 text-sm sm:gap-3 sm:p-4">
                       <div>
-                        <p className="text-xs uppercase tracking-[0.16em] text-[var(--color-text-tertiary)]">Subtotal pedido</p>
+                        <p className="text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)] sm:text-xs">Subtotal</p>
                         <p className="mt-1 font-semibold text-[var(--color-text-primary)]">{formatMoney(order.baseAmount ?? 0)}</p>
                       </div>
                       <div>
-                        <p className="text-xs uppercase tracking-[0.16em] text-[var(--color-text-tertiary)]">Delivery fee</p>
+                        <p className="text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)] sm:text-xs">Taxa entrega</p>
                         <p className="mt-1 font-semibold text-[var(--color-text-primary)]">{formatMoney(order.deliveryFee ?? 0)}</p>
                       </div>
                       <div>
-                        <p className="text-xs uppercase tracking-[0.16em] text-[var(--color-text-tertiary)]">Total final</p>
+                        <p className="text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)] sm:text-xs">Total</p>
                         <p className="mt-1 font-semibold text-[var(--color-danger)]">{formatMoney(order.totalAmount ?? 0)}</p>
                       </div>
                       {order.deliveryFeeSetBy ? (
-                        <p className="sm:col-span-3 text-xs text-[var(--color-text-secondary)]">
+                        <p className="col-span-3 text-xs text-[var(--color-text-secondary)]">
                           Ultima acao: taxa definida/notificada por {order.deliveryFeeSetBy}
                         </p>
                       ) : null}
                     </div>
                   </div>
 
-                  <div className="grid min-w-full gap-3 xl:min-w-[520px] xl:grid-cols-2">
+                  <div className="grid w-full gap-3 xl:w-[440px] xl:shrink-0">
                     <label className="block">
                       <span className="mb-2 block text-sm font-medium text-[var(--color-text-secondary)]">Preco de entrega (MZN)</span>
                       <input
@@ -1214,79 +1221,60 @@ export function DeliveryPendingView() {
                       />
                     </label>
                     <div className="block">
-                      <span className="mb-2 block text-sm font-medium text-[var(--color-text-secondary)]">Tempo estimado</span>
-                      <div className="grid grid-cols-[1fr_1fr] gap-2">
-                        <label className="block">
-                          <span className="sr-only">Horas</span>
-                          <div className="relative">
-                            <input
-                              type="number"
-                              min="0"
-                              max="72"
-                              step="1"
-                              value={estimatedDeliveryParts.hours}
-                              onChange={(event) => updateEstimatedDeliveryPart(order.id, "hours", event.target.value)}
-                              disabled={feeAlreadyNotified}
-                              className="admin-input w-full pr-14"
-                            />
-                            <span className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-sm font-semibold text-[var(--color-text-secondary)]">
-                              h
-                            </span>
-                          </div>
-                        </label>
-                        <label className="block">
-                          <span className="sr-only">Minutos</span>
-                          <div className="relative">
-                            <input
-                              type="number"
-                              min="0"
-                              max="59"
-                              step="5"
-                              value={estimatedDeliveryParts.minutes}
-                              onChange={(event) => updateEstimatedDeliveryPart(order.id, "minutes", event.target.value)}
-                              disabled={feeAlreadyNotified}
-                              className="admin-input w-full pr-16"
-                            />
-                            <span className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-sm font-semibold text-[var(--color-text-secondary)]">
-                              min
-                            </span>
-                          </div>
-                        </label>
+                      <span className="mb-2 block text-sm font-medium text-[var(--color-text-secondary)]">Tempo estimado (horas)</span>
+                      <div className="relative">
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min="0"
+                          max={MAX_ESTIMATED_DELIVERY_HOURS}
+                          step="1"
+                          value={estimatedDeliveryHours > 0 ? String(estimatedDeliveryHours) : ""}
+                          onChange={(event) => setEstimatedDeliveryHours(order.id, event.target.value)}
+                          disabled={feeAlreadyNotified}
+                          placeholder="Ex.: 2"
+                          aria-label="Tempo estimado em horas"
+                          className="admin-input w-full pr-12"
+                        />
+                        <span className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-sm font-semibold text-[var(--color-text-secondary)]">
+                          h
+                        </span>
                       </div>
-                      <div className="mt-2 flex flex-wrap gap-2">
-                        {ESTIMATED_DELIVERY_PRESETS.map((preset) => (
+                      <div className="mt-2 grid grid-cols-5 gap-2">
+                        {ESTIMATED_DELIVERY_HOUR_PRESETS.map((hours) => (
                           <button
-                            key={preset.minutes}
+                            key={hours}
                             type="button"
-                            onClick={() => setEstimatedDeliveryPreset(order.id, preset.minutes)}
+                            onClick={() => setEstimatedDeliveryHours(order.id, String(hours))}
                             disabled={feeAlreadyNotified}
-                            className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                              estimatedDeliveryParts.totalMinutes === preset.minutes
+                            aria-pressed={estimatedDeliveryHours === hours}
+                            className={`min-h-10 rounded-full border text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                              estimatedDeliveryHours === hours
                                 ? "border-[#E8431A] bg-[rgba(232,67,26,0.16)] text-[#FF8066]"
                                 : "border-[var(--color-border)] bg-[var(--color-background-secondary)] text-[var(--color-text-secondary)] hover:border-[rgba(232,67,26,0.28)] hover:text-[var(--color-danger)]"
                             }`}
                           >
-                            {preset.label}
+                            {hours}h
                           </button>
                         ))}
                       </div>
                     </div>
-                    <label className="block xl:col-span-2">
+                    <label className="block">
                       <span className="mb-2 block text-sm font-medium text-[var(--color-text-secondary)]">Notas operacionais</span>
                       <textarea
                         value={form.notes}
                         onChange={(event) => updateForm(order.id, { notes: event.target.value })}
                         disabled={feeAlreadyNotified}
-                        className="admin-input min-h-[88px] w-full resize-none"
+                        className="admin-input min-h-[72px] w-full resize-none"
                         placeholder="Observacoes para a equipa de entrega ou para o cliente."
                       />
                     </label>
-                    <div className="xl:col-span-2 flex flex-wrap gap-3">
+                    <div className="grid gap-3 sm:flex sm:flex-wrap">
                       <button
                         type="button"
                         onClick={() => void defineFee(order)}
                         disabled={!isReadyForDelivery || (driverMode && !hasDriver) || feeAlreadyNotified || busyId === order.id}
-                        className="admin-button-danger disabled:cursor-not-allowed disabled:opacity-50"
+                        className="admin-button-danger min-h-11 justify-center disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         {feeAlreadyNotified ? "Cliente notificado" : busyId === order.id ? "A guardar..." : "Definir preco e notificar cliente"}
                       </button>
@@ -1296,16 +1284,17 @@ export function DeliveryPendingView() {
                           type="button"
                           onClick={() => void claimDelivery(order)}
                           disabled={!isReadyForDelivery || hasDriver || busyId === order.id}
-                          className="admin-button-muted disabled:cursor-not-allowed disabled:opacity-50"
+                          className="admin-button-muted min-h-11 justify-center disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           {hasDriver ? "Ja esta contigo" : busyId === order.id ? "A pegar..." : "Pegar encomenda"}
                         </button>
                       ) : (
-                      <div className="flex min-w-[260px] flex-1 gap-3">
+                      <div className="grid gap-2 sm:flex sm:min-w-[260px] sm:flex-1 sm:gap-3">
                         <select
                           value={form.driverId}
                           onChange={(event) => updateForm(order.id, { driverId: event.target.value })}
-                          className="admin-input flex-1"
+                          aria-label="Estafeta"
+                          className="admin-input min-h-11 w-full sm:flex-1"
                         >
                           <option value="">Seleciona o estafeta</option>
                           {drivers.map((driver) => (
@@ -1318,7 +1307,7 @@ export function DeliveryPendingView() {
                           type="button"
                           onClick={() => void assignDriver(order)}
                           disabled={!isReadyForDelivery || !hasFee || busyId === order.id}
-                          className="admin-button-muted disabled:cursor-not-allowed disabled:opacity-50"
+                          className="admin-button-muted min-h-11 justify-center disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           Atribuir a estafeta
                         </button>
@@ -1330,23 +1319,19 @@ export function DeliveryPendingView() {
                         onClick={() => void startDelivery(order)}
                         disabled={!canStart || busyId === order.id}
                         title={!canStart ? startBlockReason : undefined}
-                        className="rounded-full bg-[#111827] px-5 py-3 text-sm font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-45"
+                        className={`${canStart ? "admin-button-danger" : "admin-button-muted"} min-h-11 justify-center disabled:cursor-not-allowed disabled:opacity-50`}
                       >
                         Mandar para entrega
                       </button>
                     </div>
                     {!canStart && startBlockReason ? (
-                      <div className="xl:col-span-2 rounded-[20px] border border-[rgba(232,67,26,0.2)] bg-[#FFF0EC] px-4 py-3 text-sm font-medium text-[#C13210]">
+                      <div className="rounded-[20px] border border-[rgba(232,67,26,0.2)] bg-[#FFF0EC] px-4 py-3 text-sm font-medium text-[#C13210]">
                         Nao podes iniciar ainda: {startBlockReason}
                       </div>
                     ) : null}
-                    {feeAlreadyNotified ? (
-                      <div className="xl:col-span-2 rounded-[20px] bg-[#EAF3DE] px-4 py-3 text-sm font-medium text-[#27500A]">
-                        Cliente ja foi notificado sobre a taxa. Proxima accao: atribuir estafeta, iniciar entrega ou cancelar o pedido.
-                      </div>
-                    ) : !hasFee ? (
-                      <div className="xl:col-span-2 rounded-[20px] bg-[#FAEEDA] px-4 py-3 text-sm font-medium text-[#8A5A00]">
-                        Definir preco antes de iniciar.
+                    {canStart && feeAlreadyNotified ? (
+                      <div className="rounded-[20px] bg-[#EAF3DE] px-4 py-3 text-sm font-medium text-[#27500A]">
+                        Cliente ja foi notificado sobre a taxa. Proxima accao: mandar para entrega.
                       </div>
                     ) : null}
                   </div>
@@ -1375,22 +1360,22 @@ export function DeliveryActiveView() {
   const [confirmOrder, setConfirmOrder] = useState<DeliveryActiveOrder | null>(null);
   const [collectionModal, setCollectionModal] = useState<DeliveryCollectionModalState | null>(null);
   const [payToAccounts, setPayToAccounts] = useState<DeliveryPayToAccount[] | null>(null);
+  const [payToAccountsFailed, setPayToAccountsFailed] = useState(false);
   const [markNotCollectedModal, setMarkNotCollectedModal] = useState<{ order: DeliveryActiveOrder; reason: string } | null>(null);
+  const [loadError, setLoadError] = useState("");
   const [isPending, startTransition] = useTransition();
 
   const loadData = useCallback(async (background = false) => {
     try {
       const payload = await adminApiFetch<DeliveryActiveOrder[]>("/api/admin/delivery/active");
       setOrders([...payload].sort((left, right) => Number(isDeliveryActionRequired(right)) - Number(isDeliveryActionRequired(left))));
+      setLoadError("");
       if (!background) {
         setFeedback(null);
       }
     } catch (loadError) {
       if (!background) {
-        setFeedback({
-          tone: "error",
-          message: loadError instanceof Error ? loadError.message : "Nao foi possivel carregar as entregas activas.",
-        });
+        setLoadError(loadError instanceof Error ? loadError.message : "Nao foi possivel carregar as entregas activas.");
       }
     } finally {
       if (!background) {
@@ -1552,19 +1537,26 @@ export function DeliveryActiveView() {
 
   const collectionModalOpen = Boolean(collectionModal);
   useEffect(() => {
-    if (!collectionModalOpen || payToAccounts !== null) return;
+    if (!collectionModalOpen || (payToAccounts !== null && !payToAccountsFailed)) return;
     let active = true;
     adminApiFetch<DeliveryPayToAccount[]>("/api/admin/delivery/pay-to-accounts")
       .then((accounts) => {
-        if (active) setPayToAccounts(Array.isArray(accounts) ? accounts : []);
+        if (!active) return;
+        setPayToAccounts(Array.isArray(accounts) ? accounts : []);
+        setPayToAccountsFailed(false);
       })
       .catch(() => {
-        if (active) setPayToAccounts([]);
+        if (!active) return;
+        // Volta a tentar na proxima vez que o modal abrir.
+        setPayToAccounts([]);
+        setPayToAccountsFailed(true);
       });
     return () => {
       active = false;
     };
-  }, [collectionModalOpen, payToAccounts]);
+    // payToAccountsFailed fica fora: so se tenta de novo quando o modal volta a abrir.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [collectionModalOpen]);
 
   async function sendPaySuiteDeliveryCharge(order: DeliveryActiveOrder) {
     if (collectionModal?.order.id !== order.id) {
@@ -1765,7 +1757,16 @@ export function DeliveryActiveView() {
     >
       <AdminFeedbackDock feedback={feedback} onClose={() => setFeedback(null)} />
 
-      {visibleOrders.length === 0 ? (
+      <CourierCashReminder />
+
+      {loadError && visibleOrders.length === 0 ? (
+        <AdminStateCard
+          tone="error"
+          title="Nao foi possivel carregar as entregas"
+          message={`${loadError} A lista pode nao estar vazia: tenta de novo.`}
+          action={<button type="button" onClick={() => void loadData(false)} className="admin-button-danger min-h-11 justify-center">Tentar de novo</button>}
+        />
+      ) : visibleOrders.length === 0 ? (
         <AdminStateCard
           title="Sem entregas activas"
           message={effectiveRole === "DELIVERY_DRIVER" ? "Nao tens rotas activas neste momento." : "Nao ha entregas em curso agora."}
@@ -1782,10 +1783,9 @@ export function DeliveryActiveView() {
             const needsAttention = isDeliveryActionRequired(order);
 
             return (
-            <section key={order.id} className={`admin-card relative p-5 ${needsAttention ? "ring-1 ring-[rgba(249,115,22,0.18)]" : ""}`}>
-              {needsAttention ? <AttentionDot className="absolute right-5 top-5" label="Entrega ainda precisa de acao" /> : null}
+            <section key={order.id} className={`admin-card relative p-4 sm:p-5 ${needsAttention ? "ring-1 ring-[rgba(249,115,22,0.18)]" : ""}`}>
               <div className="flex flex-col gap-5 xl:flex-row xl:items-start xl:justify-between">
-                <div className="space-y-3">
+                <div className="min-w-0 flex-1 space-y-3">
                   <div className="flex flex-wrap items-center gap-3">
                     <span className="rounded-full bg-[rgba(232,67,26,0.1)] px-3 py-1 text-xs font-semibold text-[var(--color-danger)]">
                       {needsAttention ? <AttentionDot label="Entrega ainda precisa de acao" className="mr-2 h-2.5 w-2.5" /> : null}
@@ -1823,24 +1823,24 @@ export function DeliveryActiveView() {
                       <DeliveryAddressDetails order={order} compact />
                     </div>
                   </div>
-                  <div className="grid gap-3 md:grid-cols-3">
-                    <div className="rounded-[22px] bg-[var(--color-background-secondary)] px-4 py-3">
-                      <p className="text-xs uppercase tracking-[0.16em] text-[var(--color-text-tertiary)]">Saiu do escritorio</p>
-                      <p className="mt-2 text-sm font-semibold text-[var(--color-text-primary)]">
-                        {isOnRoute ? formatDateTime(order.leftOfficeAt) : "Ainda no escritorio"}
+                  <div className="grid grid-cols-3 gap-2 sm:gap-3">
+                    <div className="rounded-[18px] bg-[var(--color-background-secondary)] px-3 py-2.5 sm:px-4 sm:py-3">
+                      <p className="text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)] sm:text-xs">Saiu</p>
+                      <p className="mt-1 text-sm font-semibold text-[var(--color-text-primary)]" title={formatDateTime(order.leftOfficeAt)}>
+                        {isOnRoute ? formatSmartDate(order.leftOfficeAt) : "No escritorio"}
                       </p>
                     </div>
-                    <div className="rounded-[22px] bg-[var(--color-background-secondary)] px-4 py-3">
-                      <p className="text-xs uppercase tracking-[0.16em] text-[var(--color-text-tertiary)]">Tempo decorrido</p>
-                      <p className="mt-2 text-sm font-semibold text-[var(--color-text-primary)]">{formatDuration(order.elapsedMinutes)}</p>
+                    <div className="rounded-[18px] bg-[var(--color-background-secondary)] px-3 py-2.5 sm:px-4 sm:py-3">
+                      <p className="text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)] sm:text-xs">Em rota ha</p>
+                      <p className="mt-1 text-sm font-semibold text-[var(--color-text-primary)]">{formatDuration(order.elapsedMinutes)}</p>
                     </div>
-                    <div className="rounded-[22px] bg-[var(--color-background-secondary)] px-4 py-3">
-                      <p className="text-xs uppercase tracking-[0.16em] text-[var(--color-text-tertiary)]">Taxa local</p>
-                      <p className="mt-2 text-sm font-semibold text-[var(--color-text-primary)]">{formatMoney(order.deliveryFee ?? 0)}</p>
+                    <div className="rounded-[18px] bg-[var(--color-background-secondary)] px-3 py-2.5 sm:px-4 sm:py-3">
+                      <p className="text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)] sm:text-xs">Taxa</p>
+                      <p className="mt-1 text-sm font-semibold text-[var(--color-text-primary)]">{formatMoney(order.deliveryFee ?? 0)}</p>
                     </div>
                   </div>
                 </div>
-                <div className="flex min-w-[280px] flex-col gap-3">
+                <div className="flex w-full flex-col gap-3 xl:w-auto xl:min-w-[280px] [&>a]:min-h-11 [&>button]:min-h-11">
                   {!isOnRoute ? (
                     <button
                       type="button"
@@ -1941,26 +1941,36 @@ export function DeliveryActiveView() {
       {collectionModal ? (
         <div className="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-[rgba(15,23,42,0.58)] px-3 py-4 sm:px-4 sm:py-6" onClick={() => setCollectionModal(null)}>
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Cobranca pendente do pedido"
             className="admin-modal-panel flex w-full max-w-xl flex-col rounded-[22px] border border-[var(--color-border)] bg-[var(--color-background-secondary)] shadow-[0_24px_80px_rgba(15,23,42,0.22)] sm:rounded-[30px]"
             onClick={(event) => event.stopPropagation()}
           >
-            <div className="admin-modal-body p-5 sm:p-6">
-              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[rgba(232,67,26,0.12)] text-[var(--color-danger)]">
+            <div className="admin-modal-body p-4 sm:p-6">
+              <div className="hidden h-12 w-12 items-center justify-center rounded-full bg-[rgba(232,67,26,0.12)] text-[var(--color-danger)] sm:flex">
                 MT
               </div>
-              <h2 className="mt-4 font-[family-name:var(--font-sora)] text-xl font-semibold text-[var(--color-text-primary)]">
+              <h2 className="font-[family-name:var(--font-sora)] text-lg font-semibold text-[var(--color-text-primary)] sm:mt-4 sm:text-xl">
                 Cobranca pendente do pedido
               </h2>
-              <p className="mt-2 text-sm leading-6 text-[var(--color-text-secondary)]">
-                Escolhe como o cliente vai pagar o saldo pendente do produto junto com a taxa de entrega.
-              </p>
-              <div className="mt-4 rounded-[20px] border border-[var(--color-border)] bg-[var(--color-background-tertiary)] px-4 py-4">
+              {collectionModal.order.deliveryFeePrepaid ? (
+                // Encomenda ja paga: falta so a taxa de entrega (quem quer entrega paga sempre a taxa).
+                <p className="mt-2 rounded-[16px] bg-[#EFF6FF] px-3 py-2 text-sm text-[#1D4ED8]">
+                  Encomenda ja paga. O cliente paga so a taxa de entrega.
+                </p>
+              ) : (
+                <p className="mt-2 hidden text-sm leading-6 text-[var(--color-text-secondary)] sm:block">
+                  Escolhe como o cliente vai pagar o saldo pendente do produto junto com a taxa de entrega.
+                </p>
+              )}
+              <div className="mt-3 rounded-[20px] border border-[var(--color-border)] bg-[var(--color-background-tertiary)] px-4 py-3 sm:mt-4 sm:py-4">
                 <p className="text-xs uppercase tracking-[0.16em] text-[var(--color-text-tertiary)]">O cliente vai pagar</p>
-                <p className="mt-1 font-[family-name:var(--font-sora)] text-3xl font-semibold text-[var(--color-danger)]">
+                <p className="mt-1 font-[family-name:var(--font-sora)] text-2xl font-semibold text-[var(--color-danger)] sm:text-3xl">
                   {formatMoney(resolveDeliveryChargeBreakdown(collectionModal.order).total)}
                 </p>
-                <div className="mt-4 space-y-2 border-t border-[var(--color-border)] pt-3">
-                  <div className="flex justify-between gap-4 text-sm text-[var(--color-text-secondary)]">
+                <div className="mt-3 space-y-1.5 border-t border-[var(--color-border)] pt-2.5 sm:mt-4 sm:space-y-2 sm:pt-3">
+                  <div className={`${collectionModal.order.deliveryFeePrepaid ? "hidden" : "flex"} justify-between gap-4 text-sm text-[var(--color-text-secondary)]`}>
                     <span>Produto pendente</span>
                     <span className="font-semibold text-[var(--color-text-primary)]">
                       {formatMoney(resolveDeliveryChargeBreakdown(collectionModal.order).remainingProductAmount)}
@@ -1972,7 +1982,7 @@ export function DeliveryActiveView() {
                       {formatMoney(resolveDeliveryChargeBreakdown(collectionModal.order).deliveryFee)}
                     </span>
                   </div>
-                  <div className="flex justify-between gap-4 rounded-2xl bg-[var(--color-background-secondary)] px-3 py-2 text-sm">
+                  <div className="hidden justify-between gap-4 rounded-2xl bg-[var(--color-background-secondary)] px-3 py-2 text-sm sm:flex">
                     <span className="font-black text-[var(--color-text-primary)]">TOTAL</span>
                     <span className="font-[family-name:var(--font-sora)] font-semibold text-[var(--color-danger)]">
                       {formatMoney(resolveDeliveryChargeBreakdown(collectionModal.order).total)}
@@ -1980,7 +1990,7 @@ export function DeliveryActiveView() {
                   </div>
                 </div>
               </div>
-              <div className="mt-5 grid gap-3">
+              <div className="mt-4 grid gap-3 sm:mt-5">
                 {/* 1. Normal: o cliente transfere para o numero da empresa e o estafeta regista a referencia. */}
                 <div className="rounded-[18px] border-2 border-[var(--color-danger)] bg-[var(--color-background-secondary)] p-4">
                   <p className="text-sm font-black text-[var(--color-text-primary)]">Cliente transfere para o numero da empresa</p>
@@ -1990,6 +2000,10 @@ export function DeliveryActiveView() {
                   <div className="mt-3 grid gap-2">
                     {payToAccounts === null ? (
                       <p className="text-xs text-[var(--color-text-tertiary)]">A carregar o numero da empresa...</p>
+                    ) : payToAccountsFailed ? (
+                      <p className="rounded-xl bg-[#FEE2E2] px-3 py-2 text-xs text-[#991B1B]">
+                        Nao foi possivel carregar o numero da empresa. Fecha e abre de novo; se continuar, confirma o numero com as Financas.
+                      </p>
                     ) : payToAccounts.length === 0 ? (
                       <p className="rounded-xl bg-[#FEF3C7] px-3 py-2 text-xs text-[#92400E]">
                         Nenhuma conta da empresa configurada. Pede as Financas para configurar em Financas &gt; Definicoes de pagamento.
@@ -2059,7 +2073,8 @@ export function DeliveryActiveView() {
                   </button>
                 </div>
 
-                {/* 2. Alternativa: o cliente paga depois pela pagina de pagamento. */}
+                {/* 2. Alternativa: o cliente paga depois pela pagina de pagamento (nao em encomendas ja pagas). */}
+                {collectionModal.order.deliveryFeePrepaid ? null : (
                 <button
                   type="button"
                   onClick={() => void sendPaySuiteDeliveryCharge(collectionModal.order)}
@@ -2073,6 +2088,7 @@ export function DeliveryActiveView() {
                 >
                   {PAYSUITE_ENABLED ? "Enviar link PaySuite ao cliente" : "Pedir ao cliente: transferencia + comprovativo"}
                 </button>
+                )}
                 {collectionModal.paymentUrl ? (
                   <div className="rounded-[18px] border border-[#BFDBFE] bg-[#EFF6FF] p-3 text-sm text-[#1D4ED8]">
                     <p className="font-semibold">Link de pagamento gerado e copiado.</p>
@@ -2094,7 +2110,7 @@ export function DeliveryActiveView() {
                   <div className="rounded-[18px] border border-[#FCD34D] bg-[#FFFBEB] p-4">
                     <p className="text-sm font-black text-[#92400E]">Excepcao: cliente paga em dinheiro vivo</p>
                     <p className="mt-1 text-xs text-[#92400E]">
-                      O dinheiro fica contigo e tens de o transferir para o numero da empresa. As Financas confirmam a recepcao.
+                      O dinheiro fica contigo e tens de o transferir para o numero da empresa em &quot;Dinheiro em mao&quot;. As Financas confirmam a recepcao.
                     </p>
                     <textarea
                       value={collectionModal.cashReason}
@@ -2104,6 +2120,8 @@ export function DeliveryActiveView() {
                         )
                       }
                       className="admin-input mt-3 min-h-[72px] w-full"
+                      maxLength={300}
+                      aria-label="Motivo do dinheiro vivo"
                       placeholder="Motivo (ex.: cliente sem saldo, sem rede)"
                     />
                     <label className="mt-3 flex items-start gap-3 text-sm font-semibold text-[var(--color-text-primary)]">
@@ -2181,7 +2199,7 @@ export function DeliveryActiveView() {
       <AdminConfirmDialog
         open={Boolean(markNotCollectedModal)}
         title="Marcar cobranca como nao realizada?"
-        message="O pedido voltara para DELIVERY_FAILED e sai da lista de entregas activas. Confirma o motivo."
+        message="O pedido volta para o escritorio como entrega falhada e sai da lista de entregas activas. Indica o motivo."
         confirmLabel="Confirmar"
         danger
         pending={busyId === markNotCollectedModal?.order.id}
@@ -2267,13 +2285,15 @@ function DeliveryHistoryKpiCard({
   }[tone];
 
   return (
-    <article className={`group min-h-[132px] rounded-[18px] border border-[rgba(148,163,184,0.16)] bg-gradient-to-br ${toneClass} p-4 shadow-[0_18px_42px_rgba(2,6,23,0.24)] transition duration-200 hover:-translate-y-0.5 hover:border-[rgba(232,67,26,0.32)]`}>
+    <article className={`group min-w-0 rounded-[18px] border border-[rgba(148,163,184,0.16)] bg-gradient-to-br ${toneClass} p-3 shadow sm:min-h-[132px] sm:p-4 sm:shadow-[0_18px_42px_rgba(2,6,23,0.24)] transition duration-200 hover:-translate-y-0.5 hover:border-[rgba(232,67,26,0.32)]`}>
       <div className="flex items-center justify-between gap-3">
         <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[var(--color-text-secondary)]">{label}</p>
         <span className="h-2 w-2 rounded-full bg-current shadow-[0_0_18px_currentColor]" aria-hidden="true" />
       </div>
-      <p className="mt-4 font-[family-name:var(--font-sora)] text-2xl font-semibold tracking-normal text-[var(--color-text-primary)]">{value}</p>
-      <p className="mt-2 text-xs leading-5 text-[var(--color-text-secondary)]">{detail}</p>
+      <p className="mt-2 font-[family-name:var(--font-sora)] text-lg font-semibold tracking-normal text-[var(--color-text-primary)] sm:mt-4 sm:text-2xl" title={value}>
+        <span className="block truncate">{value}</span>
+      </p>
+      <p className="mt-2 hidden text-xs leading-5 text-[var(--color-text-secondary)] sm:block">{detail}</p>
     </article>
   );
 }
@@ -2330,8 +2350,8 @@ function DeliveryHistoryRow({
   const issueLabel = item.issueType ? ISSUE_OPTIONS.find((option) => option.value === item.issueType)?.label ?? item.issueType : "Sem incidente";
 
   return (
-    <article className="group rounded-[20px] border border-[var(--color-border)] bg-[linear-gradient(135deg,rgba(15,23,42,0.96),rgba(19,31,52,0.88))] p-4 shadow-[0_18px_48px_rgba(2,6,23,0.26)] transition duration-200 hover:-translate-y-0.5 hover:border-[rgba(232,67,26,0.3)]">
-      <div className="grid gap-5 xl:grid-cols-[1.2fr_1.1fr_0.8fr_auto] xl:items-center">
+    <article className="group rounded-[20px] border border-[var(--color-border)] bg-[linear-gradient(135deg,rgba(15,23,42,0.96),rgba(19,31,52,0.88))] p-3.5 shadow-[0_18px_48px_rgba(2,6,23,0.26)] transition duration-200 hover:-translate-y-0.5 hover:border-[rgba(232,67,26,0.3)]">
+      <div className="grid gap-4 xl:grid-cols-[1.2fr_1.1fr_0.8fr_auto] xl:items-center">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <span className="rounded-full border border-[rgba(232,67,26,0.24)] bg-[rgba(232,67,26,0.1)] px-3 py-1 text-xs font-semibold text-[#fb923c]">
@@ -2339,7 +2359,7 @@ function DeliveryHistoryRow({
             </span>
             <DeliveryHistoryStatusBadge item={item} />
           </div>
-          <p className="mt-3 truncate font-[family-name:var(--font-sora)] text-lg font-semibold text-[var(--color-text-primary)]">{item.customerName}</p>
+          <p className="mt-2 truncate font-[family-name:var(--font-sora)] text-lg font-semibold text-[var(--color-text-primary)] sm:mt-3">{item.customerName}</p>
           <div className="mt-2 flex flex-wrap gap-2 text-xs text-[var(--color-text-secondary)]">
             <span>{item.sourceStore || "Shopee X Digital"}</span>
             <span className="text-[var(--color-border-strong)]">/</span>
@@ -2352,10 +2372,12 @@ function DeliveryHistoryRow({
             <span className="text-xs text-[var(--color-text-secondary)]">Estafeta</span>
             <span className="truncate text-sm font-semibold text-[var(--color-text-primary)]">{item.driverName || "Nao atribuido"}</span>
           </div>
-          <DeliveryMiniTimeline item={item} />
+          <div className="hidden sm:block">
+            <DeliveryMiniTimeline item={item} />
+          </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-1">
+        <div className="grid grid-cols-3 gap-2 sm:gap-3 xl:grid-cols-1">
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-text-tertiary)]">Saida</p>
             <p className="mt-1 text-sm font-semibold text-[var(--color-text-primary)]" title={formatDateTooltip(item.leftOfficeAt)}>{formatSmartDate(item.leftOfficeAt)}</p>
@@ -2377,14 +2399,14 @@ function DeliveryHistoryRow({
             <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-text-tertiary)]">Taxa</p>
             <p className="mt-1 font-[family-name:var(--font-sora)] text-lg font-semibold text-[var(--color-text-primary)]">{formatMoney(item.deliveryFee ?? 0)}</p>
           </div>
-          <button type="button" onClick={onToggle} className="rounded-full border border-[var(--color-border-strong)] px-4 py-2 text-xs font-semibold text-[var(--color-text-primary)] transition hover:border-[rgba(232,67,26,0.42)] hover:bg-[rgba(232,67,26,0.08)]">
+          <button type="button" onClick={onToggle} aria-expanded={expanded} className="min-h-10 rounded-full border border-[var(--color-border-strong)] px-4 py-2 text-xs font-semibold text-[var(--color-text-primary)] transition hover:border-[rgba(232,67,26,0.42)] hover:bg-[rgba(232,67,26,0.08)]">
             {expanded ? "Fechar" : "Detalhes"}
           </button>
         </div>
       </div>
 
       {expanded ? (
-        <div className="mt-5 grid gap-3 border-t border-[var(--color-border)] pt-5 md:grid-cols-4">
+        <div className="mt-4 grid grid-cols-2 gap-2 border-t border-[var(--color-border)] pt-4 md:grid-cols-4 md:gap-3">
           <div className="rounded-[14px] bg-[rgba(148,163,184,0.08)] p-4">
             <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-text-tertiary)]">Registro</p>
             <p className="mt-2 text-sm font-semibold text-[var(--color-text-primary)]">{item.number}</p>
@@ -2431,7 +2453,7 @@ export function DeliveryHistoryView() {
   const loadData = useCallback(async (background = false) => {
     try {
       const params = new URLSearchParams({
-        driverId: filters.driverId,
+        driverName: filters.driverId,
         status: filters.status,
         sourceStore: filters.sourceStore,
         period: filters.period,
@@ -2532,7 +2554,7 @@ export function DeliveryHistoryView() {
               "delivery-history.csv",
               [
                 ["Pedido", "Cliente", "Estafeta", "Taxa", "Saiu", "Entregue", "Duracao", "Estado"],
-                ...historyItems.map((item) => [
+                ...filteredHistoryItems.map((item) => [
                   item.number,
                   item.customerName,
                   item.driverName ?? "",
@@ -2551,25 +2573,27 @@ export function DeliveryHistoryView() {
         </button>
       }
     >
-      {error ? <AdminBanner message={error} tone="error" /> : null}
+      {error && !history ? (
+        <AdminStateCard
+          tone="error"
+          title="Nao foi possivel carregar o historico"
+          message={error}
+          action={<button type="button" onClick={() => void loadData(false)} className="admin-button-danger min-h-11 justify-center">Tentar de novo</button>}
+        />
+      ) : null}
+      {error && history ? <AdminBanner message={error} tone="error" /> : null}
 
-      <section className="overflow-hidden rounded-[24px] border border-[rgba(148,163,184,0.16)] bg-[radial-gradient(circle_at_top_left,rgba(232,67,26,0.14),transparent_34%),linear-gradient(135deg,rgba(15,23,42,0.96),rgba(9,17,31,0.9))] p-5 shadow-[0_24px_70px_rgba(2,6,23,0.3)]">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#fb923c]">Operacao fechada</p>
-            <h2 className="mt-2 font-[family-name:var(--font-sora)] text-2xl font-semibold tracking-normal text-[var(--color-text-primary)] md:text-3xl">
-              Historico de entregas
-            </h2>
-            <p className="mt-2 max-w-2xl text-sm leading-6 text-[var(--color-text-secondary)]">
-              Consulta de entregas concluidas, incidentes e desempenho operacional.
-            </p>
-          </div>
-          <div className="rounded-full border border-[rgba(148,163,184,0.18)] bg-[rgba(15,23,42,0.52)] px-4 py-2 text-sm font-semibold text-[var(--color-text-secondary)]">
-            {filteredHistoryItems.length} visiveis · {history?.totalElements ?? 0} no historico
+      {history ? (
+      <>
+      <section className="overflow-hidden rounded-[24px] border border-[rgba(148,163,184,0.16)] bg-[radial-gradient(circle_at_top_left,rgba(232,67,26,0.14),transparent_34%),linear-gradient(135deg,rgba(15,23,42,0.96),rgba(9,17,31,0.9))] p-4 shadow-[0_24px_70px_rgba(2,6,23,0.3)] sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#fb923c]">Resumo</p>
+          <div className="rounded-full border border-[rgba(148,163,184,0.18)] bg-[rgba(15,23,42,0.52)] px-3 py-1.5 text-xs font-semibold text-[var(--color-text-secondary)] sm:text-sm">
+            {filteredHistoryItems.length} nesta pagina · {history?.totalElements ?? 0} no historico
           </div>
         </div>
-        <div className="mt-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
-          <DeliveryHistoryKpiCard label="Total concluidas" value={String(history?.totalElements ?? deliveredCount)} detail="Registos no periodo activo" tone="green" />
+        <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3">
+          <DeliveryHistoryKpiCard label="Concluidas" value={String(deliveredCount)} detail="Nesta pagina" tone="green" />
           <DeliveryHistoryKpiCard label="Taxa media entrega" value={formatMoney(averageFee)} detail="Media da pagina carregada" tone="orange" />
           <DeliveryHistoryKpiCard label="Tempo medio" value={formatDuration(averageDuration)} detail="Entre saida e fecho" tone="blue" />
           <DeliveryHistoryKpiCard label="Entregas hoje" value={String(deliveredToday)} detail="Fechadas nesta data" tone="green" />
@@ -2578,8 +2602,8 @@ export function DeliveryHistoryView() {
         </div>
       </section>
 
-      <section className="rounded-[22px] border border-[var(--color-border)] bg-[rgba(15,23,42,0.58)] p-4 shadow-[0_18px_42px_rgba(2,6,23,0.2)]">
-        <div className="grid gap-3 xl:grid-cols-[1fr_1fr_1fr_1fr_1.3fr_auto_auto] xl:items-center">
+      <section className="rounded-[22px] border border-[var(--color-border)] bg-[rgba(15,23,42,0.58)] p-3 shadow-[0_18px_42px_rgba(2,6,23,0.2)] sm:p-4">
+        <div className="grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-3 lg:items-center">
           {effectiveRole === "DELIVERY_DRIVER" ? null : (
             <select
               value={filters.driverId}
@@ -2588,7 +2612,7 @@ export function DeliveryHistoryView() {
             >
               <option value="">Todos os estafetas</option>
               {drivers.map((driver) => (
-                <option key={driver.id} value={driver.id}>
+                <option key={driver.id} value={driver.name}>
                   {driver.name}
                 </option>
               ))}
@@ -2605,6 +2629,7 @@ export function DeliveryHistoryView() {
           </select>
           <input
             type="date"
+            aria-label="Dia"
             value={filters.period}
             onChange={(event) => setFilters((current) => ({ ...current, period: event.target.value, page: 0 }))}
             className="admin-input min-h-12"
@@ -2620,8 +2645,8 @@ export function DeliveryHistoryView() {
             type="search"
             value={quickSearch}
             onChange={(event) => setQuickSearch(event.target.value)}
-            className="admin-input min-h-12"
-            placeholder="Busca rapida por pedido, cliente, estafeta"
+            className="admin-input col-span-2 min-h-12 lg:col-span-1"
+            placeholder="Procurar pedido, cliente, estafeta"
           />
           <button
             type="button"
@@ -2630,33 +2655,9 @@ export function DeliveryHistoryView() {
               setFilters({ driverId: "", status: "", sourceStore: "", period: "", page: 0, size: filters.size });
               setQuickSearch("");
             }}
-            className="admin-button-muted min-h-12 justify-center px-4 text-sm disabled:cursor-not-allowed disabled:opacity-45"
+            className="admin-button-muted col-span-2 min-h-12 justify-center px-4 text-sm disabled:cursor-not-allowed disabled:opacity-45 lg:col-span-1"
           >
-            Limpar
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              exportCsv(
-                "delivery-history.csv",
-                [
-                  ["Pedido", "Cliente", "Estafeta", "Taxa", "Saiu", "Entregue", "Duracao", "Estado"],
-                  ...filteredHistoryItems.map((item) => [
-                    item.number,
-                    item.customerName,
-                    item.driverName ?? "",
-                    String(item.deliveryFee ?? 0),
-                    item.leftOfficeAt ?? "",
-                    item.deliveredAt ?? "",
-                    formatDuration(item.durationMinutes),
-                    item.status,
-                  ]),
-                ],
-              )
-            }
-            className="admin-button-danger min-h-12 justify-center px-4 text-sm"
-          >
-            Exportar
+            Limpar filtros
           </button>
         </div>
       </section>
@@ -2685,7 +2686,7 @@ export function DeliveryHistoryView() {
           <span>
             Pagina {historyPage + 1} de {historyTotalPages} · {history?.totalElements ?? 0} registos
           </span>
-          <div className="flex gap-2">
+          <div className="grid grid-cols-2 gap-2 md:flex">
             <button
               type="button"
               disabled={historyPage === 0}
@@ -2705,6 +2706,8 @@ export function DeliveryHistoryView() {
           </div>
         </div>
       ) : null}
+      </>
+      ) : null}
     </DeliveryPageFrame>
   );
 }
@@ -2714,11 +2717,12 @@ function generateTempPassword() {
 }
 
 export function DeliveryDriversView() {
-  const { effectiveRole } = useAdminAuth();
+  const { effectiveRole, profile } = useAdminAuth();
   const [drivers, setDrivers] = useState<DeliveryDriver[]>([]);
   const [feedback, setFeedback] = useState<FeedbackState>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const [form, setForm] = useState({
     firstName: "",
     lastName: "",
@@ -2726,23 +2730,22 @@ export function DeliveryDriversView() {
     phone: "",
   });
 
-  const allowed =
-    effectiveRole != null &&
-    ["ORDER_MANAGER", "ADMIN", "SUPER_ADMIN"].includes(effectiveRole);
+  // Ver a lista: quem gere entregas (o backend autoriza /admin/delivery/drivers com CAN_MANAGE_DELIVERY).
+  // Criar contas: so SUPER_ADMIN (o backend so autoriza /super-admin/** a esse papel).
+  const allowed = canManageDelivery(profile);
+  const canCreateDrivers = effectiveRole === "SUPER_ADMIN";
 
   const loadDrivers = useCallback(async (background = false) => {
     try {
       const payload = await adminApiFetch<DeliveryDriversResponse>("/api/admin/delivery/drivers");
       setDrivers(payload.content);
+      setLoadError("");
       if (!background) {
         setFeedback(null);
       }
     } catch (loadError) {
       if (!background) {
-        setFeedback({
-          tone: "error",
-          message: loadError instanceof Error ? loadError.message : "Nao foi possivel carregar os estafetas.",
-        });
+        setLoadError(loadError instanceof Error ? loadError.message : "Nao foi possivel carregar os estafetas.");
       }
     } finally {
       if (!background) {
@@ -2766,7 +2769,7 @@ export function DeliveryDriversView() {
   }, [allowed, loadDrivers]);
 
   if (!allowed) {
-    return <AdminStateCard title="Acesso restrito" message="So gestores de pedidos, admins e super admins podem gerir estafetas." />;
+    return <AdminStateCard title="Acesso restrito" message="So gestores de entregas, admins e super admins podem ver os estafetas." />;
   }
 
   async function createDriver() {
@@ -2819,20 +2822,29 @@ export function DeliveryDriversView() {
     <DeliveryPageFrame
       eyebrow="Equipa"
       title="Gerir estafetas"
-      description="Acompanha disponibilidade, volume diario e cria novos perfis DELIVERY_DRIVER usando o endpoint administrativo ja existente."
+      description={canCreateDrivers
+        ? "Acompanha o volume de cada estafeta e cria contas novas de estafeta."
+        : "Acompanha o volume de cada estafeta. Contas novas sao criadas pelo super admin."}
     >
       <AdminFeedbackDock feedback={feedback} onClose={() => setFeedback(null)} />
 
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
+      <div className={`grid gap-4 sm:gap-6 ${canCreateDrivers ? "xl:grid-cols-[minmax(0,1fr)_360px]" : ""}`}>
         <div className="space-y-4">
-          {drivers.length === 0 ? (
-            <AdminStateCard title="Sem estafetas registados" message="Cria o primeiro perfil DELIVERY_DRIVER para comecar a atribuir entregas." />
+          {loadError && drivers.length === 0 ? (
+            <AdminStateCard
+              tone="error"
+              title="Nao foi possivel carregar os estafetas"
+              message={loadError}
+              action={<button type="button" onClick={() => void loadDrivers(false)} className="admin-button-danger min-h-11 justify-center">Tentar de novo</button>}
+            />
+          ) : drivers.length === 0 ? (
+            <AdminStateCard title="Sem estafetas registados" message={canCreateDrivers ? "Cria o primeiro estafeta para comecar a atribuir entregas." : "Pede ao super admin para criar a conta do primeiro estafeta."} />
           ) : (
             drivers.map((driver) => (
-              <section key={driver.id} className="admin-card p-5">
+              <section key={driver.id} className="admin-card p-4 sm:p-5">
                 <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-                  <div className="flex items-center gap-4">
-                    <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[rgba(232,67,26,0.12)] font-[family-name:var(--font-sora)] text-lg font-semibold text-[var(--color-danger)]">
+                  <div className="flex min-w-0 items-center gap-3 sm:gap-4">
+                    <div className="flex h-12 w-12 shrink-0 items-center sm:h-14 sm:w-14 justify-center rounded-full bg-[rgba(232,67,26,0.12)] font-[family-name:var(--font-sora)] text-lg font-semibold text-[var(--color-danger)]">
                       {driver.name
                         .split(" ")
                         .filter(Boolean)
@@ -2840,29 +2852,31 @@ export function DeliveryDriversView() {
                         .map((part) => part[0]?.toUpperCase())
                         .join("")}
                     </div>
-                    <div>
-                      <h2 className="font-[family-name:var(--font-sora)] text-xl font-semibold text-[var(--color-text-primary)]">{driver.name}</h2>
-                      <p className="mt-1 text-sm text-[var(--color-text-secondary)]">{driver.email}</p>
+                    <div className="min-w-0">
+                      <h2 className="font-[family-name:var(--font-sora)] text-lg font-semibold text-[var(--color-text-primary)] sm:text-xl">{driver.name}</h2>
+                      <p className="mt-1 text-sm text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">{driver.email}</p>
                     </div>
                   </div>
-                  <span className={`rounded-full px-3 py-1 text-xs font-semibold ${driver.availability === "AVAILABLE" ? "bg-[#EAF3DE] text-[#27500A]" : driver.availability === "ON_DELIVERY" ? "bg-[#E6F4FF] text-[#0C4A6E]" : "bg-[#F3F4F6] text-[#475569]"}`}>
+                  {driver.availability ? (
+                  <span className={`self-start rounded-full px-3 py-1 text-xs font-semibold md:self-auto ${driver.availability === "AVAILABLE" ? "bg-[#EAF3DE] text-[#27500A]" : driver.availability === "ON_DELIVERY" ? "bg-[#E6F4FF] text-[#0C4A6E]" : "bg-[#F3F4F6] text-[#475569]"}`}>
                     {driver.availability === "AVAILABLE" ? "Disponivel" : driver.availability === "ON_DELIVERY" ? "Em rota" : "Offline"}
                   </span>
+                  ) : null}
                 </div>
-                <div className="mt-5 grid gap-3 md:grid-cols-4">
-                  <div className="rounded-[22px] bg-[var(--color-background-secondary)] px-4 py-3">
+                <div className="mt-4 grid grid-cols-2 gap-2 sm:gap-3 md:grid-cols-4">
+                  <div className="rounded-[18px] bg-[var(--color-background-secondary)] px-3 py-2.5 sm:px-4 sm:py-3">
                     <p className="text-xs uppercase tracking-[0.16em] text-[var(--color-text-tertiary)]">Hoje</p>
                     <p className="mt-2 font-[family-name:var(--font-sora)] text-2xl font-semibold text-[var(--color-text-primary)]">{driver.deliveriesToday}</p>
                   </div>
-                  <div className="rounded-[22px] bg-[var(--color-background-secondary)] px-4 py-3">
+                  <div className="rounded-[18px] bg-[var(--color-background-secondary)] px-3 py-2.5 sm:px-4 sm:py-3">
                     <p className="text-xs uppercase tracking-[0.16em] text-[var(--color-text-tertiary)]">Total</p>
                     <p className="mt-2 font-[family-name:var(--font-sora)] text-2xl font-semibold text-[var(--color-text-primary)]">{driver.deliveriesTotal}</p>
                   </div>
-                  <div className="rounded-[22px] bg-[var(--color-background-secondary)] px-4 py-3">
+                  <div className="rounded-[18px] bg-[var(--color-background-secondary)] px-3 py-2.5 sm:px-4 sm:py-3">
                     <p className="text-xs uppercase tracking-[0.16em] text-[var(--color-text-tertiary)]">Sucesso</p>
-                    <p className="mt-2 font-[family-name:var(--font-sora)] text-2xl font-semibold text-[#639922]">{formatRelativePercent(driver.successRate)}</p>
+                    <p className="mt-2 font-[family-name:var(--font-sora)] text-2xl font-semibold text-[#639922]">{formatSuccessRate(driver.successRate)}</p>
                   </div>
-                  <div className="rounded-[22px] bg-[var(--color-background-secondary)] px-4 py-3">
+                  <div className="rounded-[18px] bg-[var(--color-background-secondary)] px-3 py-2.5 sm:px-4 sm:py-3">
                     <p className="text-xs uppercase tracking-[0.16em] text-[var(--color-text-tertiary)]">Telefone</p>
                     {driver.phone ? (
                       <WhatsAppPhone phone={driver.phone} className="mt-2 text-sm font-semibold text-[var(--color-danger)]" />
@@ -2876,22 +2890,24 @@ export function DeliveryDriversView() {
           )}
         </div>
 
-        <aside className="admin-card p-5">
+        {canCreateDrivers ? (
+        <aside className="admin-card p-4 sm:p-5">
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--color-danger)]">Novo estafeta</p>
-          <h2 className="mt-2 font-[family-name:var(--font-sora)] text-xl font-semibold text-[var(--color-text-primary)]">Criar perfil DELIVERY_DRIVER</h2>
-          <div className="mt-5 space-y-3">
-            <input value={form.firstName} onChange={(event) => setForm((current) => ({ ...current, firstName: event.target.value }))} className="admin-input w-full" placeholder="Primeiro nome" />
-            <input value={form.lastName} onChange={(event) => setForm((current) => ({ ...current, lastName: event.target.value }))} className="admin-input w-full" placeholder="Apelido" />
-            <input value={form.email} onChange={(event) => setForm((current) => ({ ...current, email: event.target.value }))} className="admin-input w-full" placeholder="Email" />
-            <input value={form.phone} onChange={(event) => setForm((current) => ({ ...current, phone: event.target.value }))} className="admin-input w-full" placeholder="Telefone" />
+          <h2 className="mt-2 font-[family-name:var(--font-sora)] text-xl font-semibold text-[var(--color-text-primary)]">Criar conta de estafeta</h2>
+          <div className="mt-4 space-y-3">
+            <input value={form.firstName} onChange={(event) => setForm((current) => ({ ...current, firstName: event.target.value }))} className="admin-input w-full" placeholder="Primeiro nome" autoComplete="off" />
+            <input value={form.lastName} onChange={(event) => setForm((current) => ({ ...current, lastName: event.target.value }))} className="admin-input w-full" placeholder="Apelido" autoComplete="off" />
+            <input type="email" inputMode="email" value={form.email} onChange={(event) => setForm((current) => ({ ...current, email: event.target.value }))} className="admin-input w-full" placeholder="Email" autoComplete="off" />
+            <input type="tel" inputMode="tel" value={form.phone} onChange={(event) => setForm((current) => ({ ...current, phone: event.target.value }))} className="admin-input w-full" placeholder="Telefone" autoComplete="off" />
             <div className="rounded-[22px] bg-[#FFF0EC] px-4 py-3 text-sm text-[#C13210]">
-              A role sera criada automaticamente como <strong>DELIVERY_DRIVER</strong>.
+              A conta e criada com o papel de <strong>estafeta</strong>.
             </div>
-            <button type="button" onClick={() => void createDriver()} disabled={saving} className="admin-button-danger w-full justify-center">
+            <button type="button" onClick={() => void createDriver()} disabled={saving} className="admin-button-danger min-h-11 w-full justify-center">
               {saving ? "A criar..." : "Criar estafeta"}
             </button>
           </div>
         </aside>
+        ) : null}
       </div>
     </DeliveryPageFrame>
   );

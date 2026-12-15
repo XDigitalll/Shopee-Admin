@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import { fetchBackend, parseBackendJson, relayAuthFailure } from "@/app/api/admin/_utils";
+import { fetchBackend, jsonError, parseBackendJson, relayAuthFailure } from "@/app/api/admin/_utils";
 
 // Contas da empresa para onde o cliente transfere na porta (M-Pesa, e-Mola, banco).
 // Usa o endpoint publico das definicoes de pagamento: o estafeta e o gestor de entregas
@@ -21,8 +21,11 @@ export async function GET(request: NextRequest) {
   await relayAuthFailure(response);
 
   const payload = await parseBackendJson<unknown>(response);
-  if (!response.ok || !Array.isArray(payload)) {
-    // Sem contas configuradas o modal continua a funcionar; so nao mostra o numero.
+  if (!response.ok) {
+    // Erro do servidor nao e o mesmo que "nenhuma conta configurada": o modal mostra mensagens diferentes.
+    return jsonError("Nao foi possivel carregar o numero da empresa.", response.status);
+  }
+  if (!Array.isArray(payload)) {
     return NextResponse.json([]);
   }
 

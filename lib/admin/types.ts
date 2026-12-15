@@ -231,6 +231,8 @@ export type DeliveryActiveOrder = {
   remainingAmountOnDelivery?: number | null;
   totalAmountDue?: number | null;
   codPaymentCollectionMethod?: string | null;
+  /** Encomenda ja paga com taxa de entrega: a porta cobra-se so a taxa (transferencia ou dinheiro vivo). */
+  deliveryFeePrepaid?: boolean;
 };
 
 export type DeliveryHistoryStatus = "DELIVERED" | "PROBLEM";
@@ -265,7 +267,8 @@ export type DeliveryDriver = {
   email: string;
   phone: string | null;
   avatarUrl: string | null;
-  availability: DeliveryDriverAvailability;
+  /** null quando o backend nao informa (o DriverDTO actual nao tem este campo). */
+  availability: DeliveryDriverAvailability | null;
   deliveriesToday: number;
   deliveriesTotal: number;
   successRate: number;

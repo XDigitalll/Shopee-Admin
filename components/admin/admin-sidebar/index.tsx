@@ -88,6 +88,7 @@ const sections = [
       },
       { module: "finance", label: "Transações PaySuite", href: "/admin/finance/paysuite", icon: WalletIcon, roles: ["FINANCE_MANAGER", "ADMIN", "SUPER_ADMIN"] },
       { module: "finance", label: "Pendências financeiras", href: "/admin/finance/approvals", icon: WalletIcon, roles: ["FINANCE_MANAGER", "ADMIN", "SUPER_ADMIN"] },
+      { module: "finance", label: "Dinheiro com estafetas", href: "/admin/finance/courier-cash", icon: WalletIcon, roles: ["FINANCE_MANAGER", "ADMIN", "SUPER_ADMIN"] },
       { module: "finance", label: "Finanças", href: "/admin/finance", icon: ChartIcon, roles: ["FINANCE_MANAGER", "ADMIN", "SUPER_ADMIN"], exact: true },
       { module: "coupons", label: "Cupões", href: "/admin/coupons", icon: WalletIcon, roles: ["FINANCE_MANAGER", "CRM_MANAGER", "ADMIN", "SUPER_ADMIN"] },
     ] satisfies SidebarItem[],

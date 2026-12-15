@@ -200,6 +200,7 @@ export const ROUTE_ACCESS_RULES: Array<{
   { pattern: /^\/admin\/finance$/, module: "finance" },
   { pattern: /^\/admin\/finance\/paysuite$/, module: "finance" },
   { pattern: /^\/admin\/finance\/approvals$/, module: "finance" },
+  { pattern: /^\/admin\/finance\/courier-cash$/, module: "finance" },
   { pattern: /^\/admin\/finance\/orders\/\d+$/, module: "finance" },
   { pattern: /^\/admin\/coupons$/, module: "coupons" },
   { pattern: /^\/admin\/super-admin\/admins$/, module: "adminManagement" },
