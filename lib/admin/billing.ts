@@ -8,6 +8,9 @@ export type OrderLinePrice = {
   pricingId: number;
   pricingVersion: number | null;
   currency: string | null;
+  /** Cotacao com varias rotas: grupo e rota deste produto (null numa cotacao de uma so rota). */
+  routeGroupNo?: number | null;
+  routeId?: number | null;
   unitPriceOrigin: Money;
   productAmountOrigin: Money;
   productAmountMzn: Money;

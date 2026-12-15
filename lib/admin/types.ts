@@ -315,6 +315,10 @@ export type ExternalOrderDraft = {
   validityDate: string;
   /** Cotacao por produto: preco unitario (moeda de origem) por id da linha. Fica guardado no rascunho. */
   linePrices?: Record<string, number>;
+  /** Cotacao com varias rotas: rota escolhida para cada produto (por id da linha). */
+  lineRoutes?: Record<string, number | null>;
+  /** Ajustes por rota (por id da rota): cambio manual e transporte. */
+  routeAdjustments?: Record<string, { exchangeRate?: number | null; shippingFee?: number | null }>;
 };
 
 export type QuoteDefaultsResponse = {
@@ -519,7 +523,9 @@ export type QuoteSubmissionPayload = {
   notes: string;
   validityDate: string;
   /** Cotacao por produto: o backend calcula baseAmount = soma de preco x quantidade. */
-  lines?: { lineId: number; unitPrice: number }[];
+  lines?: { lineId: number; unitPrice: number; routeId?: number | null }[];
+  /** Cotacao com varias rotas: ajustes por rota (cambio manual, transporte). */
+  routeGroups?: { routeId: number; exchangeRate?: number; shippingFee?: number }[];
 };
 
 export type QuoteSendOptions = {
