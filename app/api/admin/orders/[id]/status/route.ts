@@ -12,9 +12,11 @@ type RouteContext = {
   params: Promise<{ id: string }>;
 };
 
+// "A caminho" nao esta aqui: a saida para entrega e do modulo de Entregas (POST /delivery-start exige taxa e
+// estafeta). DELIVERED fica para o levantamento na loja; o backend recusa-o nas entregas ao domicilio.
 const ALLOWED_TARGETS = new Set([
   "ORDERED", "PURCHASED", "IN_TRANSIT", "ARRIVED",
-  "READY_FOR_DELIVERY", "OUT_FOR_DELIVERY", "DELIVERED",
+  "READY_FOR_DELIVERY", "DELIVERED",
 ]);
 
 type BackendOrderLookup = {
