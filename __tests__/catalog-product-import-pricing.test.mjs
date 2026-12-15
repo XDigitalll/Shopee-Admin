@@ -25,7 +25,7 @@ describe("catalog imported product pricing", () => {
 
   it("removes manual exchange/customs/commission editing from the product import section", () => {
     const view = read("components/admin/catalog-admin-view.tsx");
-    const modalStart = view.indexOf("function CatalogProductModal");
+    const modalStart = view.indexOf("function CatalogProductForm");
     const modalEnd = view.indexOf("function CatalogCategoryModal");
     const modal = view.slice(modalStart, modalEnd);
 

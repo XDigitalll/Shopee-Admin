@@ -33,6 +33,15 @@ export function moveItem<T>(items: T[], index: number, direction: -1 | 1): T[] {
   return next;
 }
 
+/** Leva o item da posição `from` para a posição `to` (arrastar), mantendo a ordem dos restantes. */
+export function moveTo<T>(items: T[], from: number, to: number): T[] {
+  if (from === to || from < 0 || from >= items.length || to < 0 || to >= items.length) return items;
+  const next = [...items];
+  const [item] = next.splice(from, 1);
+  next.splice(to, 0, item);
+  return next;
+}
+
 /** Põe o item na primeira posição (passa a ser a capa), mantendo a ordem dos restantes. */
 export function moveToFront<T>(items: T[], index: number): T[] {
   if (index <= 0 || index >= items.length) return items;

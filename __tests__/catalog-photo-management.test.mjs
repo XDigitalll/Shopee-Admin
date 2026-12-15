@@ -9,6 +9,7 @@ import {
   coverImage,
   imageRemovalBlockReason,
   moveItem,
+  moveTo,
   moveToFront,
   orderedImages,
   photoCountLabel,
@@ -19,6 +20,8 @@ import {
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
 const view = read("components/admin/catalog-admin-view.tsx");
+const photos = read("components/admin/catalog-photo-manager.tsx");
+const roles = read("lib/admin/roles.ts");
 
 const image = (id, displayOrder, primaryImage = false) => ({ id, displayOrder, primaryImage, originalUrl: `o${id}.jpg`, thumbnailUrl: `t${id}.jpg` });
 
@@ -41,6 +44,13 @@ describe("fotografias do catalogo: regras", () => {
     assert.deepEqual(moveItem([1, 2, 3], 1, 1), [1, 3, 2]);
     assert.deepEqual(moveItem([1, 2, 3], 0, -1), [1, 2, 3]);
     assert.deepEqual(moveItem([1, 2, 3], 2, 1), [1, 2, 3]);
+  });
+
+  it("arrastar leva a fotografia para a posicao onde foi largada", () => {
+    assert.deepEqual(moveTo([1, 2, 3, 4], 0, 2), [2, 3, 1, 4]);
+    assert.deepEqual(moveTo([1, 2, 3, 4], 3, 0), [4, 1, 2, 3]);
+    assert.deepEqual(moveTo([1, 2, 3], 1, 1), [1, 2, 3]);
+    assert.deepEqual(moveTo([1, 2, 3], 0, 9), [1, 2, 3]);
   });
 
   it("tornar capa poe a fotografia em primeiro e mantem a ordem das outras", () => {
@@ -73,11 +83,20 @@ describe("fotografias do catalogo: regras", () => {
 
 describe("fotografias do catalogo: ecra", () => {
   it("em edicao usa os endpoints do backend para adicionar, ordenar, escolher capa e remover", () => {
-    assert.match(view, /\/images`, \{ method: "POST", body \}/);
-    assert.match(view, /\/images\/reorder`/);
-    assert.match(view, /\/images\/\$\{first\.id\}\/primary`/);
-    assert.match(view, /\/images\/\$\{image\.id\}`, \{ method: "DELETE" \}/);
-    assert.match(view, /imageRemovalBlockReason\(\{ published, savedCount: saved\.length \}\)/);
+    assert.match(photos, /\/images`, \{ method: "POST", body \}/);
+    assert.match(photos, /\/images\/reorder`/);
+    assert.match(photos, /\/images\/\$\{first\.id\}\/primary`/);
+    assert.match(photos, /\/images\/\$\{imageId\}`, \{ method: "DELETE" \}/);
+    assert.match(photos, /imageRemovalBlockReason\(\{ published, savedCount: saved\.length \}\)/);
+  });
+
+  it("as fotografias ordenam-se a arrastar (rato e pega no telemovel) e pelo teclado", () => {
+    assert.match(photos, /data-photo-slot/);
+    assert.match(photos, /data-drag-handle/);
+    assert.match(photos, /window\.addEventListener\("pointermove", move\)/);
+    assert.match(photos, /event\.key === "ArrowLeft"/);
+    // Se o servidor recusar a nova ordem, o ecra volta a ordem anterior.
+    assert.match(photos, /if \(rollback\) onImagesChange\(rollback\)/);
   });
 
   it("produto novo com fotografias so e publicado depois de as fotografias chegarem", () => {
@@ -89,9 +108,24 @@ describe("fotografias do catalogo: ecra", () => {
     assert.match(view, /!product\.active && !product\.images\?\.length/);
   });
 
-  it("o modal nao fecha ao clicar fora e avisa antes de perder alteracoes", () => {
-    assert.doesNotMatch(view, /onMouseDown=\{onClose\}/);
-    assert.match(view, /Tens alterações por guardar\. Fechar sem guardar\?/);
+  it("adicionar e editar abrem uma pagina propria, que avisa antes de sair sem guardar", () => {
+    assert.match(view, /router\.push\("\/admin\/catalog\/products\/new"\)/);
+    assert.match(view, /router\.push\(`\/admin\/catalog\/products\/\$\{product\.id\}`\)/);
+    assert.match(view, /\/admin\/catalog\/products\/new\?duplicate=\$\{product\.id\}/);
+    assert.doesNotMatch(view, /<CatalogProductModal/);
+    assert.match(view, /Tens alterações por guardar\. Sair sem guardar\?/);
+    assert.match(view, /window\.addEventListener\("beforeunload", onBeforeUnload\)/);
+    assert.match(read("app/admin/(protected)/catalog/products/new/page.tsx"), /<CatalogProductEditor duplicateId=/);
+    assert.match(read("app/admin/(protected)/catalog/products/[id]/page.tsx"), /<CatalogProductEditor productId=\{productId\} \/>/);
+  });
+
+  it("as novas paginas entram na regra de acesso do modulo de produtos", () => {
+    assert.ok(roles.includes(String.raw`{ pattern: /^\/admin\/catalog\/products(\/new|\/\d+)?$/, module: "products" }`));
+  });
+
+  it("o catalogo ja nao usa fundos brancos nas listas", () => {
+    assert.doesNotMatch(view, /border-slate-200 bg-white/);
+    assert.doesNotMatch(view, /text-slate-950/);
   });
 
   it("'Ver na loja' abre o site do cliente, nao o painel", () => {

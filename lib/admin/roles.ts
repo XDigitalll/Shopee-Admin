@@ -190,7 +190,7 @@ export const ROUTE_ACCESS_RULES: Array<{
   { pattern: /^\/admin\/products(\/new)?$/, module: "products" },
   { pattern: /^\/admin\/products\/[^/]+\/edit$/, module: "products" },
   { pattern: /^\/admin\/categories$/, module: "categories" },
-  { pattern: /^\/admin\/catalog\/products$/, module: "products" },
+  { pattern: /^\/admin\/catalog\/products(\/new|\/\d+)?$/, module: "products" },
   { pattern: /^\/admin\/catalog\/categories$/, module: "categories" },
   { pattern: /^\/admin\/catalog\/brands$/, module: "products" },
   { pattern: /^\/admin\/catalog\/promotions$/, module: "products" },
