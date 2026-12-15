@@ -10,6 +10,9 @@ import {
   formatHeldFor,
   hoursHeld,
   sumSelected,
+  cashItemKey,
+  splitSelection,
+  isDeliveryFeeItem,
   transferChannelLabel,
 } from "../lib/admin/courier-cash.ts";
 
@@ -43,9 +46,22 @@ describe("courier cash helpers", () => {
       { paymentId: 1, amount: 500 },
       { paymentId: 2, amount: 250.5 },
       { paymentId: 3, amount: 100 },
+      { paymentId: null, receiptId: 1, kind: "DELIVERY_FEE", amount: 150 },
     ];
-    assert.equal(sumSelected(payments, new Set([1, 2])), 750.5);
+    assert.equal(sumSelected(payments, new Set(["p1", "p2"])), 750.5);
+    assert.equal(sumSelected(payments, new Set(["p1", "r1"])), 650);
     assert.equal(sumSelected(payments, new Set()), 0);
+  });
+
+  it("keeps COD payments and delivery-fee receipts apart even with the same id", () => {
+    const cod = { paymentId: 7, amount: 500 };
+    const fee = { paymentId: null, receiptId: 7, kind: "DELIVERY_FEE", amount: 150 };
+    assert.equal(cashItemKey(cod), "p7");
+    assert.equal(cashItemKey(fee), "r7");
+    assert.equal(isDeliveryFeeItem(fee), true);
+    assert.equal(isDeliveryFeeItem(cod), false);
+    assert.deepEqual(splitSelection([cod, fee], new Set(["p7", "r7"])), { paymentIds: [7], receiptIds: [7] });
+    assert.deepEqual(splitSelection([cod, fee], new Set(["r7"])), { paymentIds: [], receiptIds: [7] });
   });
 
   it("extracts the cash reason written by the collection modal", () => {
@@ -74,7 +90,8 @@ describe("courier cash: courier page", () => {
   it("loads own cash and submits the handover with reference and selected payments", () => {
     assert.match(view, /"\/api\/admin\/delivery\/cash\/me"/);
     assert.match(view, /"\/api\/admin\/delivery\/cash\/handovers", \{\s*method: "POST"/);
-    assert.match(view, /paymentIds: Array\.from\(selected\)/);
+    assert.match(view, /\.\.\.splitSelection\(inHand, selected\)/);
+    assert.match(view, /Taxa de entrega \(encomenda ja paga\)/);
     assert.match(view, /transferReference: cleanReference/);
   });
 
@@ -133,5 +150,23 @@ describe("courier cash: finance page", () => {
     for (const action of ["confirm", "reject"]) {
       assert.match(read(`app/api/admin/finance/cod-cash/handovers/[id]/${action}/route.ts`), /if \(!\/\^\\d\+\$\/\.test\(id\)\)/);
     }
+  });
+});
+
+describe("prepaid order: door collection charges only the delivery fee", () => {
+  const moduleSource = fs.readFileSync(path.join(root, "components/admin/delivery-module.tsx"), "utf8");
+  const shared = fs.readFileSync(path.join(root, "app/api/admin/delivery/_shared.ts"), "utf8");
+
+  it("maps deliveryFeePrepaid from the backend", () => {
+    assert.match(shared, /deliveryFeePrepaid: readBoolean\(raw\.deliveryFeePrepaid, false\)/);
+  });
+
+  it("does not treat the paid main payment as the delivery fee being paid", () => {
+    assert.match(moduleSource, /if \(order\.deliveryFeePrepaid\) return \["RECEIVED", "WAIVED"\]\.includes\(deliveryPaymentStatus\);/);
+  });
+
+  it("explains the fee-only charge and hides the client link for prepaid orders", () => {
+    assert.match(moduleSource, /Encomenda ja paga\. O cliente paga so a taxa de entrega\./);
+    assert.match(moduleSource, /collectionModal\.order\.deliveryFeePrepaid \? null : \(\s*<button/);
   });
 });

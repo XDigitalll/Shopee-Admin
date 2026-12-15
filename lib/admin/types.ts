@@ -231,6 +231,8 @@ export type DeliveryActiveOrder = {
   remainingAmountOnDelivery?: number | null;
   totalAmountDue?: number | null;
   codPaymentCollectionMethod?: string | null;
+  /** Encomenda ja paga com taxa de entrega: a porta cobra-se so a taxa (transferencia ou dinheiro vivo). */
+  deliveryFeePrepaid?: boolean;
 };
 
 export type DeliveryHistoryStatus = "DELIVERED" | "PROBLEM";

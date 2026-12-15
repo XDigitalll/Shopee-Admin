@@ -191,6 +191,8 @@ function resolveDeliveryChargeBreakdown(order: DeliveryActiveOrder) {
 function isDeliveryPaymentResolved(order: DeliveryActiveOrder) {
   const paymentStatus = String(order.paymentStatus ?? "").toUpperCase();
   const deliveryPaymentStatus = String(order.deliveryPaymentStatus ?? "").toUpperCase();
+  // Encomenda ja paga: o pagamento principal esta pago, mas a taxa de entrega so conta quando recebida.
+  if (order.deliveryFeePrepaid) return ["RECEIVED", "WAIVED"].includes(deliveryPaymentStatus);
   return ["SUCCESS", "VALIDATED", "CONFIRMED", "APPROVED", "COD_COLLECTED", "RECEIVED", "PAID"].includes(paymentStatus)
     || ["RECEIVED", "WAIVED", "PAID", "CONFIRMED"].includes(deliveryPaymentStatus);
 }
@@ -1952,16 +1954,23 @@ export function DeliveryActiveView() {
               <h2 className="font-[family-name:var(--font-sora)] text-lg font-semibold text-[var(--color-text-primary)] sm:mt-4 sm:text-xl">
                 Cobranca pendente do pedido
               </h2>
-              <p className="mt-2 hidden text-sm leading-6 text-[var(--color-text-secondary)] sm:block">
-                Escolhe como o cliente vai pagar o saldo pendente do produto junto com a taxa de entrega.
-              </p>
+              {collectionModal.order.deliveryFeePrepaid ? (
+                // Encomenda ja paga: falta so a taxa de entrega (quem quer entrega paga sempre a taxa).
+                <p className="mt-2 rounded-[16px] bg-[#EFF6FF] px-3 py-2 text-sm text-[#1D4ED8]">
+                  Encomenda ja paga. O cliente paga so a taxa de entrega.
+                </p>
+              ) : (
+                <p className="mt-2 hidden text-sm leading-6 text-[var(--color-text-secondary)] sm:block">
+                  Escolhe como o cliente vai pagar o saldo pendente do produto junto com a taxa de entrega.
+                </p>
+              )}
               <div className="mt-3 rounded-[20px] border border-[var(--color-border)] bg-[var(--color-background-tertiary)] px-4 py-3 sm:mt-4 sm:py-4">
                 <p className="text-xs uppercase tracking-[0.16em] text-[var(--color-text-tertiary)]">O cliente vai pagar</p>
                 <p className="mt-1 font-[family-name:var(--font-sora)] text-2xl font-semibold text-[var(--color-danger)] sm:text-3xl">
                   {formatMoney(resolveDeliveryChargeBreakdown(collectionModal.order).total)}
                 </p>
                 <div className="mt-3 space-y-1.5 border-t border-[var(--color-border)] pt-2.5 sm:mt-4 sm:space-y-2 sm:pt-3">
-                  <div className="flex justify-between gap-4 text-sm text-[var(--color-text-secondary)]">
+                  <div className={`${collectionModal.order.deliveryFeePrepaid ? "hidden" : "flex"} justify-between gap-4 text-sm text-[var(--color-text-secondary)]`}>
                     <span>Produto pendente</span>
                     <span className="font-semibold text-[var(--color-text-primary)]">
                       {formatMoney(resolveDeliveryChargeBreakdown(collectionModal.order).remainingProductAmount)}
@@ -2064,7 +2073,8 @@ export function DeliveryActiveView() {
                   </button>
                 </div>
 
-                {/* 2. Alternativa: o cliente paga depois pela pagina de pagamento. */}
+                {/* 2. Alternativa: o cliente paga depois pela pagina de pagamento (nao em encomendas ja pagas). */}
+                {collectionModal.order.deliveryFeePrepaid ? null : (
                 <button
                   type="button"
                   onClick={() => void sendPaySuiteDeliveryCharge(collectionModal.order)}
@@ -2078,6 +2088,7 @@ export function DeliveryActiveView() {
                 >
                   {PAYSUITE_ENABLED ? "Enviar link PaySuite ao cliente" : "Pedir ao cliente: transferencia + comprovativo"}
                 </button>
+                )}
                 {collectionModal.paymentUrl ? (
                   <div className="rounded-[18px] border border-[#BFDBFE] bg-[#EFF6FF] p-3 text-sm text-[#1D4ED8]">
                     <p className="font-semibold">Link de pagamento gerado e copiado.</p>

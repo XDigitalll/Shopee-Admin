@@ -4,8 +4,14 @@
 
 export const COURIER_CASH_ALERT_HOURS = 24;
 
+export type CourierCashKind = "COD" | "DELIVERY_FEE";
+
 export type CourierCashPayment = {
-  paymentId: number;
+  /** Pagamento COD em dinheiro (null quando e taxa de entrega de encomenda ja paga). */
+  paymentId: number | null;
+  /** Recibo da taxa de entrega em dinheiro de encomenda ja paga (null quando e COD). */
+  receiptId?: number | null;
+  kind?: CourierCashKind | null;
   orderId: number | null;
   orderCode: string | null;
   amount: number;
@@ -81,11 +87,34 @@ export function formatHeldFor(collectedAt: string | null | undefined, now: Date 
   return `ha ${Math.floor(hours / 24)} dias`;
 }
 
-/** Total dos pagamentos escolhidos (o backend calcula o mesmo valor a partir dos pagamentos). */
-export function sumSelected(payments: CourierCashPayment[], selected: ReadonlySet<number>) {
+/** Chave unica de cada valor em mao: "p<id>" para pagamento COD, "r<id>" para taxa de entrega. */
+export function cashItemKey(item: CourierCashPayment) {
+  if (item.receiptId != null) return `r${item.receiptId}`;
+  return `p${item.paymentId}`;
+}
+
+/** Taxa de entrega cobrada em dinheiro numa encomenda ja paga. */
+export function isDeliveryFeeItem(item: CourierCashPayment) {
+  return item.kind === "DELIVERY_FEE" || (item.paymentId == null && item.receiptId != null);
+}
+
+/** Total dos valores escolhidos (o backend calcula o mesmo valor a partir dos pagamentos e recibos). */
+export function sumSelected(payments: CourierCashPayment[], selected: ReadonlySet<string>) {
   return payments
-    .filter((payment) => selected.has(payment.paymentId))
+    .filter((payment) => selected.has(cashItemKey(payment)))
     .reduce((total, payment) => total + Number(payment.amount || 0), 0);
+}
+
+/** Separa a escolha em ids de pagamentos COD e ids de recibos da taxa de entrega para o backend. */
+export function splitSelection(payments: CourierCashPayment[], selected: ReadonlySet<string>) {
+  const paymentIds: number[] = [];
+  const receiptIds: number[] = [];
+  for (const item of payments) {
+    if (!selected.has(cashItemKey(item))) continue;
+    if (item.receiptId != null) receiptIds.push(item.receiptId);
+    else if (item.paymentId != null) paymentIds.push(item.paymentId);
+  }
+  return { paymentIds, receiptIds };
 }
 
 /** Motivo do dinheiro vivo guardado na nota do pagamento ("... DELIVERY_CASH_RECEIVED (excepcao): motivo"). */

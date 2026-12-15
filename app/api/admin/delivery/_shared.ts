@@ -93,6 +93,7 @@ type BackendOrder = {
     status?: string | null;
   } | null;
   codPaymentCollectionMethod?: string | null;
+  deliveryFeePrepaid?: boolean | null;
   deliveryAttempt?: number | null;
   lastIssueType?: string | null;
 };
@@ -300,6 +301,7 @@ function mapActiveOrder(raw: BackendOrder): DeliveryActiveOrder {
     remainingAmountOnDelivery: readNullableNumber(raw.remainingAmountOnDelivery),
     totalAmountDue: readNullableNumber(raw.totalAmountDue ?? raw.remainingAmountOnDelivery),
     codPaymentCollectionMethod: readNullableString(raw.codPaymentCollectionMethod),
+    deliveryFeePrepaid: readBoolean(raw.deliveryFeePrepaid, false),
   };
 }
 

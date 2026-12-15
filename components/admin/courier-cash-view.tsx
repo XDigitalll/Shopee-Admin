@@ -19,6 +19,9 @@ import {
   cashReasonFromNote,
   formatHeldFor,
   sumSelected,
+  cashItemKey,
+  isDeliveryFeeItem,
+  splitSelection,
   transferChannelLabel,
   type CourierCashHandover,
   type CourierCashPayment,
@@ -101,7 +104,8 @@ function CashPaymentLine({
   onToggle?: () => void;
 }) {
   const reason = cashReasonFromNote(payment.note);
-  const label = payment.orderCode ?? (payment.orderId ? `Encomenda #${payment.orderId}` : `Pagamento #${payment.paymentId}`);
+  const label = payment.orderCode ?? (payment.orderId ? `Encomenda #${payment.orderId}` : `Pagamento #${payment.paymentId ?? payment.receiptId}`);
+  const deliveryFee = isDeliveryFeeItem(payment);
   const body = (
     <>
       <div className="min-w-0 flex-1">
@@ -114,6 +118,9 @@ function CashPaymentLine({
             label
           )}
         </p>
+        {deliveryFee ? (
+          <p className="mt-0.5 text-xs font-semibold text-[#1D4ED8]">Taxa de entrega (encomenda ja paga)</p>
+        ) : null}
         <p className="mt-0.5 text-xs text-[var(--color-text-secondary)]">
           Recebido {formatDateTime(payment.collectedAt)} · {formatHeldFor(payment.collectedAt)}
         </p>
@@ -156,7 +163,7 @@ function HandoverCard({ handover, orderHref }: { handover: CourierCashHandover; 
       {handover.payments.length > 0 && orderHref ? (
         <div className="mt-2 space-y-1.5">
           {handover.payments.map((payment) => (
-            <CashPaymentLine key={payment.paymentId} payment={payment} orderHref={orderHref(payment)} />
+            <CashPaymentLine key={cashItemKey(payment)} payment={payment} orderHref={orderHref(payment)} />
           ))}
         </div>
       ) : null}
@@ -172,7 +179,7 @@ export function DeliveryCashView() {
   const [loadError, setLoadError] = useState("");
   const [accounts, setAccounts] = useState<PayToAccount[] | null>(null);
   const [accountsFailed, setAccountsFailed] = useState(false);
-  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [selected, setSelected] = useState<Set<string>>(new Set());
   const [reference, setReference] = useState("");
   const [channel, setChannel] = useState("");
   const [note, setNote] = useState("");
@@ -185,7 +192,7 @@ export function DeliveryCashView() {
       setSummary(result.data);
       setLoadError("");
       // Por defeito vai tudo: o normal e transferir todo o dinheiro de uma vez.
-      setSelected(new Set((result.data?.inHand ?? []).map((payment) => payment.paymentId)));
+      setSelected(new Set((result.data?.inHand ?? []).map(cashItemKey)));
     } else {
       setLoadError(result.error);
     }
@@ -218,11 +225,11 @@ export function DeliveryCashView() {
   const selectedTotal = useMemo(() => sumSelected(inHand, selected), [inHand, selected]);
   const alertHours = summary?.alertHours ?? COURIER_CASH_ALERT_HOURS;
 
-  function toggle(paymentId: number) {
+  function toggle(key: string) {
     setSelected((current) => {
       const next = new Set(current);
-      if (next.has(paymentId)) next.delete(paymentId);
-      else next.add(paymentId);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
   }
@@ -245,7 +252,7 @@ export function DeliveryCashView() {
       const handover = await adminApiFetch<CourierCashHandover>("/api/admin/delivery/cash/handovers", {
         method: "POST",
         body: JSON.stringify({
-          paymentIds: Array.from(selected),
+          ...splitSelection(inHand, selected),
           transferReference: cleanReference,
           transferChannel: channel || null,
           note: note.trim() || null,
@@ -361,7 +368,7 @@ export function DeliveryCashView() {
                     type="button"
                     className="-my-2 min-h-10 rounded-xl px-2 text-xs font-semibold text-[var(--color-danger)]"
                     onClick={() =>
-                      setSelected(selected.size === inHand.length ? new Set() : new Set(inHand.map((payment) => payment.paymentId)))
+                      setSelected(selected.size === inHand.length ? new Set() : new Set(inHand.map(cashItemKey)))
                     }
                   >
                     {selected.size === inHand.length ? "Limpar" : "Escolher todas"}
@@ -369,11 +376,11 @@ export function DeliveryCashView() {
                 </legend>
                 {inHand.map((payment) => (
                   <CashPaymentLine
-                    key={payment.paymentId}
+                    key={cashItemKey(payment)}
                     payment={payment}
                     selectable
-                    checked={selected.has(payment.paymentId)}
-                    onToggle={() => toggle(payment.paymentId)}
+                    checked={selected.has(cashItemKey(payment))}
+                    onToggle={() => toggle(cashItemKey(payment))}
                   />
                 ))}
               </fieldset>
@@ -644,7 +651,7 @@ export function FinanceCourierCashView() {
                         </summary>
                         <div className="mt-2 space-y-1.5">
                           {holder.inHand.map((payment) => (
-                            <CashPaymentLine key={payment.paymentId} payment={payment} orderHref={financeOrderHref(payment)} />
+                            <CashPaymentLine key={cashItemKey(payment)} payment={payment} orderHref={financeOrderHref(payment)} />
                           ))}
                         </div>
                       </details>
