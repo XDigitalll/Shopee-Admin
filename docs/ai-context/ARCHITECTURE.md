@@ -81,6 +81,16 @@ Tipos: `lib/admin/types.ts` (~1200 linhas, pesquisar antes de ler), `lib/admin/c
 | Cupões | `coupons` | `coupons-management-view.tsx` | `admin/coupons/**` | `/admin/coupons/**` |
 | Super-admin | `super-admin/{admins,roles,audit}` | `admin-management-view.tsx`, `audit-log-view.tsx` | `super-admin/**` | `/super-admin/admins/**`, `/admin/orders/audit` |
 
+### 6.1 Banners responsivos
+
+- Página: `app/admin/(protected)/banners/page.tsx` (lista com indicação do modo e dos dispositivos com imagem própria, ordenação, activar/desactivar, eliminar com confirmação).
+- Formulário: `components/admin/banners/banner-form.tsx` — selector de modo (Conteúdo / Arte completa), campos conforme o modo, três `banner-image-slot.tsx` (Desktop obrigatória; Tablet e Mobile opcionais; enviar, substituir, remover, escolher do storage via `banner-storage-picker.tsx`), encaixe da imagem e posição (só aparece quando há recorte).
+- Preview: `banner-hero-preview.tsx` desenha Desktop 1440, Tablet 834 e Mobile 390 em tamanho real e reduz à escala, com as mesmas regras e gradientes da loja.
+- Lógica do formulário (sem React): `lib/admin/banner-form.ts` — conversão banner ↔ formulário ↔ payload, validação, aviso de CTA incompleto. Os avisos de proporção/tamanho da imagem estão em `banner-image-slot.tsx`. As regras de apresentação são injectadas (`BannerRules`) por causa do `tsconfig` sem `allowImportingTsExtensions`.
+- Regras partilhadas: `lib/admin/banner-presentation.ts` — **cópia idêntica** de `shopee-client/lib/banner-presentation.ts`. Alterar sempre os dois. Regras (fallback, modos, links) descritas em `shopee-client/docs/ai-context/ARCHITECTURE.md` §6.1; contrato em `Xdigital/docs/ai-context/API-CONTRACTS.md` §2.1.
+- Payload: envia sempre `tabletImageUrl`/`mobileImageUrl` (`""` = remover). Tamanho máximo de ficheiro 10 MB (validado também no backend).
+- Testes: `__tests__/banners-responsive-admin.test.mjs`.
+
 ## 7. Comunicação com clientes
 
 - O admin **não envia** mensagens directamente: o envio (email, WhatsApp, Telegram, in-app) é decidido no backend (ver `Xdigital/docs/ai-context/ARCHITECTURE.md`).

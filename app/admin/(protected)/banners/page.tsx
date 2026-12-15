@@ -1,39 +1,20 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+/* eslint-disable @next/next/no-img-element -- miniaturas de imagens do Supabase/URLs externas. */
+
+import { useEffect, useState } from "react";
+import { BannerForm } from "@/components/admin/banners/banner-form";
 import { adminApiFetch } from "@/lib/admin/api-client";
-
-type Banner = {
-  id: number;
-  title: string;
-  subtitle: string;
-  imageUrl: string;
-  ctaText: string;
-  ctaUrl: string;
-  displayOrder: number;
-  active: boolean;
-};
-
-const EMPTY: Omit<Banner, "id"> = {
-  title: "",
-  subtitle: "",
-  imageUrl: "",
-  ctaText: "",
-  ctaUrl: "",
-  displayOrder: 1,
-  active: true,
-};
-
-const ACCEPTED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
-const ACCEPTED_IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp"];
-const MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024;
-
-function isAllowedImageFile(file: File) {
-  const extension = `.${file.name.split(".").pop()?.toLowerCase() || ""}`;
-  return ACCEPTED_IMAGE_TYPES.includes(file.type)
-    && ACCEPTED_IMAGE_EXTENSIONS.includes(extension)
-    && file.size <= MAX_IMAGE_SIZE_BYTES;
-}
+import * as bannerRules from "@/lib/admin/banner-presentation";
+import { BANNER_DEVICES, BANNER_DEVICE_LABELS, bannerImageUrlFor, normalizeDisplayMode } from "@/lib/admin/banner-presentation";
+import {
+  bannerToForm,
+  bannerUpdatePayload,
+  emptyBannerForm,
+  formToPayload,
+  type AdminBanner,
+  type BannerFormState,
+} from "@/lib/admin/banner-form";
 
 function BannerIcon(props: React.SVGProps<SVGSVGElement>) {
   return (
@@ -92,26 +73,22 @@ function ChevronDownIcon(props: React.SVGProps<SVGSVGElement>) {
   );
 }
 
+type FormSession = { key: number; editing: AdminBanner | null; initial: BannerFormState };
+
 export default function BannersPage() {
-  const [banners, setBanners] = useState<Banner[]>([]);
+  const [banners, setBanners] = useState<AdminBanner[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [formError, setFormError] = useState("");
   const [success, setSuccess] = useState("");
-  const [showForm, setShowForm] = useState(false);
-  const [editing, setEditing] = useState<Banner | null>(null);
-  const [form, setForm] = useState<Omit<Banner, "id">>(EMPTY);
+  const [session, setSession] = useState<FormSession | null>(null);
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
-  const [uploadingImage, setUploadingImage] = useState(false);
-  const [storageImages, setStorageImages] = useState<string[]>([]);
-  const [showStoragePicker, setShowStoragePicker] = useState(false);
-  const [loadingStorage, setLoadingStorage] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   async function load() {
     setLoading(true);
     try {
-      const data = await adminApiFetch<Banner[]>("/api/admin/banners");
+      const data = await adminApiFetch<AdminBanner[]>("/api/admin/banners");
       setBanners(data ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Erro ao carregar banners.");
@@ -121,107 +98,55 @@ export default function BannersPage() {
   }
 
   useEffect(() => {
-    adminApiFetch<Banner[]>("/api/admin/banners")
+    adminApiFetch<AdminBanner[]>("/api/admin/banners")
       .then((data) => setBanners(data ?? []))
       .catch((err) => setError(err instanceof Error ? err.message : "Erro ao carregar banners."))
       .finally(() => setLoading(false));
   }, []);
 
-  function openNew() {
-    setEditing(null);
-    setForm({ ...EMPTY, displayOrder: banners.length + 1 });
-    setShowForm(true);
-    setError("");
-    setSuccess("");
-  }
-
-  function openEdit(b: Banner) {
-    setEditing(b);
-    setForm({
-      title: b.title,
-      subtitle: b.subtitle,
-      imageUrl: b.imageUrl,
-      ctaText: b.ctaText ?? "",
-      ctaUrl: b.ctaUrl ?? "",
-      displayOrder: b.displayOrder,
-      active: b.active,
+  function openForm(editing: AdminBanner | null) {
+    setSession({
+      key: Date.now(),
+      editing,
+      initial: editing ? bannerToForm(editing, bannerRules) : emptyBannerForm(banners.length + 1),
     });
-    setShowForm(true);
     setError("");
+    setFormError("");
     setSuccess("");
   }
 
-  async function openStoragePicker() {
-    setShowStoragePicker(true);
-    if (storageImages.length > 0) return;
-    setLoadingStorage(true);
-    try {
-      const data = await adminApiFetch<string[]>("/api/admin/banners/storage-images");
-      setStorageImages(data ?? []);
-    } catch {
-      setStorageImages([]);
-    } finally {
-      setLoadingStorage(false);
-    }
-  }
-
-  async function handleImageFile(file: File) {
-    if (!isAllowedImageFile(file)) {
-      setError("Formato invalido. Envie JPG, PNG ou WebP com ate 10MB.");
-      return;
-    }
-    setUploadingImage(true);
-    setError("");
-    try {
-      const fd = new FormData();
-      fd.append("file", file);
-      const data = await adminApiFetch<{ url?: string; message?: string }>("/api/admin/banners", {
-        method: "POST",
-        body: fd,
-      });
-      setForm((f) => ({ ...f, imageUrl: data.url ?? "" }));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Erro ao carregar imagem.");
-    } finally {
-      setUploadingImage(false);
-    }
-  }
-
-  async function save() {
-    if (!form.title.trim() || !form.imageUrl.trim()) {
-      setError("Título e URL da imagem são obrigatórios.");
-      return;
-    }
+  async function save(payload: ReturnType<typeof formToPayload>) {
+    if (!session) return;
     setSaving(true);
-    setError("");
+    setFormError("");
     try {
-      if (editing) {
-        await adminApiFetch(`/api/admin/banners/${editing.id}`, {
+      if (session.editing) {
+        await adminApiFetch(`/api/admin/banners/${session.editing.id}`, {
           method: "PUT",
-          body: JSON.stringify(form),
+          body: JSON.stringify(payload),
         });
         setSuccess("Banner atualizado.");
       } else {
         await adminApiFetch("/api/admin/banners", {
           method: "POST",
-          body: JSON.stringify(form),
+          body: JSON.stringify(payload),
         });
         setSuccess("Banner criado.");
       }
-      setShowForm(false);
+      setSession(null);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Erro ao guardar banner.");
+      setFormError(err instanceof Error ? err.message : "Erro ao guardar banner.");
     } finally {
       setSaving(false);
     }
   }
 
-  async function toggleActive(b: Banner) {
+  async function toggleActive(b: AdminBanner) {
     try {
       await adminApiFetch(`/api/admin/banners/${b.id}`, {
         method: "PUT",
-        body: JSON.stringify({ ...b, active: !b.active }),
+        body: JSON.stringify(bannerUpdatePayload(b, { active: !b.active })),
       });
       await load();
     } catch (err) {
@@ -229,10 +154,11 @@ export default function BannersPage() {
     }
   }
 
-  async function deleteBanner(id: number) {
-    setDeletingId(id);
+  async function deleteBanner(b: AdminBanner) {
+    if (!window.confirm(`Eliminar o banner «${b.title}»? Esta acção não pode ser desfeita.`)) return;
+    setDeletingId(b.id);
     try {
-      await adminApiFetch(`/api/admin/banners/${id}`, { method: "DELETE" });
+      await adminApiFetch(`/api/admin/banners/${b.id}`, { method: "DELETE" });
       setSuccess("Banner eliminado.");
       await load();
     } catch (err) {
@@ -242,25 +168,22 @@ export default function BannersPage() {
     }
   }
 
-  async function moveOrder(b: Banner, direction: "up" | "down") {
-    const sorted = [...banners].sort((a, b) => a.displayOrder - b.displayOrder);
-    const idx = sorted.findIndex((x) => x.id === b.id);
+  async function moveOrder(b: AdminBanner, direction: "up" | "down") {
+    const ordered = [...banners].sort((x, y) => x.displayOrder - y.displayOrder);
+    const idx = ordered.findIndex((x) => x.id === b.id);
     const swapIdx = direction === "up" ? idx - 1 : idx + 1;
-    if (swapIdx < 0 || swapIdx >= sorted.length) return;
+    if (swapIdx < 0 || swapIdx >= ordered.length) return;
 
-    const other = sorted[swapIdx];
-    const newOrder = b.displayOrder;
-    const otherOrder = other.displayOrder;
-
+    const other = ordered[swapIdx];
     try {
       await Promise.all([
         adminApiFetch(`/api/admin/banners/${b.id}`, {
           method: "PUT",
-          body: JSON.stringify({ ...b, displayOrder: otherOrder }),
+          body: JSON.stringify(bannerUpdatePayload(b, { displayOrder: other.displayOrder })),
         }),
         adminApiFetch(`/api/admin/banners/${other.id}`, {
           method: "PUT",
-          body: JSON.stringify({ ...other, displayOrder: newOrder }),
+          body: JSON.stringify(bannerUpdatePayload(other, { displayOrder: b.displayOrder })),
         }),
       ]);
       await load();
@@ -270,6 +193,7 @@ export default function BannersPage() {
   }
 
   const sorted = [...banners].sort((a, b) => a.displayOrder - b.displayOrder);
+  const activeCount = sorted.filter((b) => b.active).length;
 
   return (
     <div className="space-y-6">
@@ -287,10 +211,10 @@ export default function BannersPage() {
               </h1>
             </div>
             <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
-              {sorted.filter((b) => b.active).length} activos · {sorted.length} total
+              {activeCount} activos · {sorted.length} total
             </p>
           </div>
-          <button type="button" onClick={openNew} className="admin-button-danger">
+          <button type="button" onClick={() => openForm(null)} className="admin-button-danger">
             + Novo banner
           </button>
         </div>
@@ -301,284 +225,27 @@ export default function BannersPage() {
           {error}
         </div>
       )}
-      {success && !showForm && (
+      {success && !session && (
         <div className="rounded-[24px] border border-[rgba(22,101,52,0.14)] bg-[rgba(22,163,74,0.08)] px-5 py-4 text-sm text-[#166534]">
           {success}
         </div>
       )}
 
-      {/* Form modal */}
-      {showForm && (
-        <section className="admin-card p-6">
-          <h2 className="mb-5 font-[family-name:var(--font-sora)] text-xl font-semibold">
-            {editing ? "Editar banner" : "Novo banner"}
-          </h2>
-
-          {error && (
-            <div className="mb-4 rounded-[20px] border border-[rgba(232,67,26,0.18)] bg-[rgba(232,67,26,0.08)] px-4 py-3 text-sm text-[var(--color-danger)]">
-              {error}
-            </div>
-          )}
-
-          <div className="grid gap-4 md:grid-cols-2">
-            <div className="md:col-span-2">
-              <label className="mb-1.5 block text-xs font-semibold text-[var(--color-text-secondary)]">
-                Título *
-              </label>
-              <input
-                className="admin-input w-full"
-                placeholder="Ex: Compra no mundo, recebe em Moçambique"
-                value={form.title}
-                onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
-              />
-            </div>
-
-            <div className="md:col-span-2">
-              <label className="mb-1.5 block text-xs font-semibold text-[var(--color-text-secondary)]">
-                Subtítulo
-              </label>
-              <input
-                className="admin-input w-full"
-                placeholder="Ex: Amazon, Shein, Temu — tratamos de tudo"
-                value={form.subtitle}
-                onChange={(e) => setForm((f) => ({ ...f, subtitle: e.target.value }))}
-              />
-            </div>
-
-            <div className="md:col-span-2">
-              <div className="mb-1.5 flex items-center justify-between">
-                <label className="text-xs font-semibold text-[var(--color-text-secondary)]">
-                  Imagem do banner *
-                </label>
-                <span className="text-[11px] text-[var(--color-text-tertiary)]">
-                  Desktop 1920 x 700 · Tablet 1200 x 700 · Mobile 900 x 1200
-                </span>
-              </div>
-
-              <div className="mb-3 grid gap-2 text-[11px] sm:grid-cols-3">
-                {[
-                  { label: "Desktop", size: "1920 x 700", ratio: "Banner largo" },
-                  { label: "Tablet", size: "1200 x 700", ratio: "Banner medio" },
-                  { label: "Mobile", size: "900 x 1200", ratio: "Mais alto" },
-                ].map((item) => (
-                  <div key={item.label} className="rounded-[14px] border px-3 py-2" style={{ borderColor: "var(--color-border)", background: "var(--color-background-secondary)" }}>
-                    <p className="font-semibold text-[var(--color-text-primary)]">{item.label}</p>
-                    <p className="mt-0.5 text-[var(--color-text-secondary)]">{item.size}</p>
-                    <p className="text-[var(--color-text-tertiary)]">{item.ratio}</p>
-                  </div>
-                ))}
-              </div>
-
-              {/* Hidden file input */}
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept={ACCEPTED_IMAGE_TYPES.join(",")}
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) void handleImageFile(file);
-                  e.target.value = "";
-                }}
-              />
-
-              {/* Upload area */}
-              <div
-                className="flex cursor-pointer flex-col items-center justify-center gap-3 rounded-[20px] border-2 border-dashed p-6 text-center transition hover:border-[var(--color-danger)]"
-                style={{ borderColor: form.imageUrl ? "var(--color-border)" : "var(--color-border-strong)" }}
-                onClick={() => fileInputRef.current?.click()}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const file = e.dataTransfer.files[0];
-                  if (file) void handleImageFile(file);
-                }}
-              >
-                {uploadingImage ? (
-                  <p className="text-sm text-[var(--color-text-secondary)]">A carregar imagem…</p>
-                ) : form.imageUrl ? (
-                  <div className="w-full overflow-hidden rounded-[14px]" style={{ height: 160 }}>
-                    <img
-                      src={form.imageUrl}
-                      alt="preview"
-                      className="h-full w-full object-cover"
-                      onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
-                    />
-                  </div>
-                ) : (
-                  <>
-                    <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[var(--color-background-secondary)]">
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" className="h-6 w-6 text-[var(--color-text-secondary)]">
-                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                        <polyline points="17 8 12 3 7 8" />
-                        <line x1="12" y1="3" x2="12" y2="15" />
-                      </svg>
-                    </div>
-                    <div>
-                      <p className="text-sm font-semibold text-[var(--color-text-primary)]">
-                        Clica ou arrasta uma imagem aqui
-                      </p>
-                      <p className="mt-0.5 text-xs text-[var(--color-text-secondary)]">
-                        Recomendado: desktop 1920 x 700, tablet 1200 x 700, mobile 900 x 1200. Max. 5 MB.
-                      </p>
-                    </div>
-                  </>
-                )}
-              </div>
-
-              {/* Actions row */}
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                {form.imageUrl ? (
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="text-xs font-semibold text-[var(--color-danger)] hover:underline"
-                  >
-                    Trocar imagem
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  onClick={() => void openStoragePicker()}
-                  className="text-xs font-semibold text-[var(--color-text-secondary)] hover:text-[var(--color-danger)] hover:underline"
-                >
-                  Escolher do storage
-                </button>
-                <span className="text-xs text-[var(--color-text-tertiary)]">ou cola uma URL:</span>
-                <input
-                  className="admin-input flex-1 py-1.5 text-xs"
-                  placeholder="https://…"
-                  value={form.imageUrl}
-                  onChange={(e) => setForm((f) => ({ ...f, imageUrl: e.target.value }))}
-                />
-              </div>
-
-              {/* Storage image picker */}
-              {showStoragePicker && (
-                <div className="mt-3 rounded-[20px] border border-[var(--color-border)] bg-[var(--color-background-secondary)] p-4">
-                  <div className="mb-3 flex items-center justify-between">
-                    <p className="text-xs font-semibold text-[var(--color-text-primary)]">
-                      Imagens no storage
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => setShowStoragePicker(false)}
-                      className="text-xs text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)]"
-                    >
-                      Fechar
-                    </button>
-                  </div>
-                  {loadingStorage ? (
-                    <p className="py-4 text-center text-xs text-[var(--color-text-secondary)]">A carregar…</p>
-                  ) : storageImages.length === 0 ? (
-                    <p className="py-4 text-center text-xs text-[var(--color-text-secondary)]">
-                      Nenhuma imagem encontrada no storage.
-                    </p>
-                  ) : (
-                    <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-5">
-                      {storageImages.map((url) => (
-                        <button
-                          key={url}
-                          type="button"
-                          onClick={() => {
-                            setForm((f) => ({ ...f, imageUrl: url }));
-                            setShowStoragePicker(false);
-                          }}
-                          className="overflow-hidden rounded-[12px] border-2 transition hover:border-[var(--color-danger)]"
-                          style={{
-                            borderColor: form.imageUrl === url ? "var(--color-danger)" : "transparent",
-                            height: 64,
-                          }}
-                        >
-                          <img
-                            src={url}
-                            alt=""
-                            className="h-full w-full object-cover"
-                            onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
-                          />
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold text-[var(--color-text-secondary)]">
-                Texto do botão (opcional)
-              </label>
-              <input
-                className="admin-input w-full"
-                placeholder="Ex: Ver ofertas"
-                value={form.ctaText}
-                onChange={(e) => setForm((f) => ({ ...f, ctaText: e.target.value }))}
-              />
-            </div>
-
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold text-[var(--color-text-secondary)]">
-                Link do botão (opcional)
-              </label>
-              <input
-                className="admin-input w-full"
-                placeholder="Ex: /store"
-                value={form.ctaUrl}
-                onChange={(e) => setForm((f) => ({ ...f, ctaUrl: e.target.value }))}
-              />
-            </div>
-
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold text-[var(--color-text-secondary)]">
-                Ordem de exibição
-              </label>
-              <input
-                type="number"
-                min={1}
-                className="admin-input w-full"
-                value={form.displayOrder}
-                onChange={(e) => setForm((f) => ({ ...f, displayOrder: Number(e.target.value) }))}
-              />
-            </div>
-
-            <div className="flex items-end pb-1">
-              <label className="flex cursor-pointer items-center gap-3">
-                <div
-                  className="relative h-6 w-11 cursor-pointer rounded-full transition-colors"
-                  style={{ background: form.active ? "#E8431A" : "#6B7280" }}
-                  onClick={() => setForm((f) => ({ ...f, active: !f.active }))}
-                >
-                  <div
-                    className="absolute top-1 h-4 w-4 rounded-full bg-white shadow transition-transform"
-                    style={{ left: form.active ? "calc(100% - 20px)" : "4px" }}
-                  />
-                </div>
-                <span className="text-sm font-medium text-[var(--color-text-primary)]">
-                  {form.active ? "Activo" : "Inactivo"}
-                </span>
-              </label>
-            </div>
-          </div>
-
-          <div className="mt-6 flex gap-3">
-            <button
-              type="button"
-              onClick={() => void save()}
-              disabled={saving}
-              className="admin-button-danger"
-            >
-              {saving ? "A guardar..." : editing ? "Guardar alterações" : "Criar banner"}
-            </button>
-            <button
-              type="button"
-              onClick={() => { setShowForm(false); setError(""); }}
-              className="admin-button-muted"
-            >
-              Cancelar
-            </button>
-          </div>
-        </section>
-      )}
+      {session ? (
+        <BannerForm
+          key={session.key}
+          initial={session.initial}
+          editing={session.editing}
+          activeCount={activeCount}
+          saving={saving}
+          serverError={formError}
+          onSubmit={(payload) => void save(payload)}
+          onCancel={() => {
+            setSession(null);
+            setFormError("");
+          }}
+        />
+      ) : null}
 
       {/* Banner list */}
       {loading ? (
@@ -597,111 +264,132 @@ export default function BannersPage() {
         </div>
       ) : (
         <div className="space-y-3">
-          {sorted.map((b, idx) => (
-            <div
-              key={b.id}
-              className="admin-card flex flex-col gap-4 p-4 md:flex-row md:items-center"
-              style={{ opacity: b.active ? 1 : 0.6 }}
-            >
-              {/* Thumbnail */}
+          {sorted.map((b, idx) => {
+            const isArt = normalizeDisplayMode(b.displayMode) === "FULL_ART";
+            return (
               <div
-                className="shrink-0 overflow-hidden rounded-[16px] bg-[var(--color-background-secondary)]"
-                style={{ width: 120, height: 72 }}
+                key={b.id}
+                className="admin-card flex flex-col gap-4 p-4 md:flex-row md:items-center"
+                style={{ opacity: b.active ? 1 : 0.6 }}
+                data-testid={`banner-row-${b.id}`}
               >
-                {b.imageUrl ? (
-                  <img
-                    src={b.imageUrl}
-                    alt={b.title}
-                    className="h-full w-full object-cover"
-                    onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
-                  />
-                ) : (
-                  <div className="flex h-full items-center justify-center">
-                    <BannerIcon className="h-6 w-6 text-[var(--color-text-tertiary)]" />
-                  </div>
-                )}
-              </div>
-
-              {/* Info */}
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded-full bg-[var(--color-background-secondary)] px-2 py-0.5 text-xs font-semibold text-[var(--color-text-secondary)]">
-                    #{b.displayOrder}
-                  </span>
-                  <p className="font-[family-name:var(--font-sora)] font-semibold text-[var(--color-text-primary)]">
-                    {b.title}
-                  </p>
-                  <span
-                    className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${
-                      b.active
-                        ? "bg-[#EAF3DE] text-[#173404]"
-                        : "bg-[var(--color-background-secondary)] text-[var(--color-text-secondary)]"
-                    }`}
-                  >
-                    {b.active ? "Activo" : "Inactivo"}
-                  </span>
+                {/* Thumbnail */}
+                <div
+                  className="shrink-0 overflow-hidden rounded-[16px] bg-[#080b14]"
+                  style={{ width: 120, height: 72 }}
+                >
+                  {b.imageUrl ? (
+                    <img
+                      src={b.imageUrl}
+                      alt={b.title}
+                      className={`h-full w-full ${isArt ? "object-contain" : "object-cover"}`}
+                      onError={(e) => { e.currentTarget.style.display = "none"; }}
+                    />
+                  ) : (
+                    <div className="flex h-full items-center justify-center">
+                      <BannerIcon className="h-6 w-6 text-[var(--color-text-tertiary)]" />
+                    </div>
+                  )}
                 </div>
-                {b.subtitle && (
-                  <p className="mt-1 truncate text-sm text-[var(--color-text-secondary)]">
-                    {b.subtitle}
-                  </p>
-                )}
+
+                {/* Info */}
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded-full bg-[var(--color-background-secondary)] px-2 py-0.5 text-xs font-semibold text-[var(--color-text-secondary)]">
+                      #{b.displayOrder}
+                    </span>
+                    <p className="font-[family-name:var(--font-sora)] font-semibold text-[var(--color-text-primary)]">
+                      {b.title}
+                    </p>
+                    <span
+                      className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${
+                        b.active
+                          ? "bg-[#EAF3DE] text-[#173404]"
+                          : "bg-[var(--color-background-secondary)] text-[var(--color-text-secondary)]"
+                      }`}
+                    >
+                      {b.active ? "Activo" : "Inactivo"}
+                    </span>
+                    <span className="inline-flex rounded-full border border-[var(--color-border)] px-2 py-0.5 text-xs font-semibold text-[var(--color-text-secondary)]">
+                      {isArt ? "Arte completa" : "Conteúdo editável"}
+                    </span>
+                  </div>
+                  {!isArt && b.subtitle ? (
+                    <p className="mt-1 truncate text-sm text-[var(--color-text-secondary)]">{b.subtitle}</p>
+                  ) : null}
+                  <div className="mt-1.5 flex flex-wrap gap-1.5" aria-label="Imagens por dispositivo">
+                    {BANNER_DEVICES.map((device) => {
+                      const has = Boolean(bannerImageUrlFor(b, device));
+                      return (
+                        <span
+                          key={device}
+                          className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                            has ? "bg-[rgba(22,163,74,0.1)] text-[#166534]" : "bg-[var(--color-background-secondary)] text-[var(--color-text-tertiary)]"
+                          }`}
+                          title={has ? "Imagem própria" : "Usa a imagem de outro dispositivo"}
+                        >
+                          {has ? "✓" : "—"} {BANNER_DEVICE_LABELS[device]}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Actions */}
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={idx === 0}
+                    onClick={() => void moveOrder(b, "up")}
+                    className="rounded-xl p-2 text-[var(--color-text-secondary)] transition hover:bg-[var(--color-background-secondary)] disabled:opacity-30"
+                    title="Mover para cima"
+                    aria-label="Mover para cima"
+                  >
+                    <ChevronUpIcon className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={idx === sorted.length - 1}
+                    onClick={() => void moveOrder(b, "down")}
+                    className="rounded-xl p-2 text-[var(--color-text-secondary)] transition hover:bg-[var(--color-background-secondary)] disabled:opacity-30"
+                    title="Mover para baixo"
+                    aria-label="Mover para baixo"
+                  >
+                    <ChevronDownIcon className="h-4 w-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void toggleActive(b)}
+                    className="rounded-xl p-2 text-[var(--color-text-secondary)] transition hover:bg-[var(--color-background-secondary)]"
+                    title={b.active ? "Desactivar" : "Activar"}
+                    aria-label={b.active ? "Desactivar" : "Activar"}
+                  >
+                    {b.active ? <EyeIcon className="h-4 w-4" /> : <EyeOffIcon className="h-4 w-4" />}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openForm(b)}
+                    className="admin-button-muted py-1.5 px-3 text-xs"
+                  >
+                    Editar
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void deleteBanner(b)}
+                    disabled={deletingId === b.id}
+                    className="rounded-xl p-2 text-[var(--color-danger)] transition hover:bg-[rgba(232,67,26,0.08)] disabled:opacity-50"
+                    title="Eliminar"
+                    aria-label="Eliminar"
+                  >
+                    <TrashIcon className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
-
-              {/* Actions */}
-              <div className="flex shrink-0 items-center gap-1">
-                {/* Reorder */}
-                <button
-                  type="button"
-                  disabled={idx === 0}
-                  onClick={() => void moveOrder(b, "up")}
-                  className="rounded-xl p-2 text-[var(--color-text-secondary)] transition hover:bg-[var(--color-background-secondary)] disabled:opacity-30"
-                  title="Mover para cima"
-                >
-                  <ChevronUpIcon className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  disabled={idx === sorted.length - 1}
-                  onClick={() => void moveOrder(b, "down")}
-                  className="rounded-xl p-2 text-[var(--color-text-secondary)] transition hover:bg-[var(--color-background-secondary)] disabled:opacity-30"
-                  title="Mover para baixo"
-                >
-                  <ChevronDownIcon className="h-4 w-4" />
-                </button>
-
-                {/* Toggle active */}
-                <button
-                  type="button"
-                  onClick={() => void toggleActive(b)}
-                  className="rounded-xl p-2 text-[var(--color-text-secondary)] transition hover:bg-[var(--color-background-secondary)]"
-                  title={b.active ? "Desactivar" : "Activar"}
-                >
-                  {b.active ? <EyeIcon className="h-4 w-4" /> : <EyeOffIcon className="h-4 w-4" />}
-                </button>
-
-                {/* Edit */}
-                <button
-                  type="button"
-                  onClick={() => openEdit(b)}
-                  className="admin-button-muted py-1.5 px-3 text-xs"
-                >
-                  Editar
-                </button>
-
-                {/* Delete */}
-                <button
-                  type="button"
-                  onClick={() => void deleteBanner(b.id)}
-                  disabled={deletingId === b.id}
-                  className="rounded-xl p-2 text-[var(--color-danger)] transition hover:bg-[rgba(232,67,26,0.08)] disabled:opacity-50"
-                  title="Eliminar"
-                >
-                  <TrashIcon className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
