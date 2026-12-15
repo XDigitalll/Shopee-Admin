@@ -33,6 +33,11 @@ describe("fotografias do catalogo: regras", () => {
     assert.equal(productCoverUrl({ images }), "t2.jpg");
   });
 
+  it("ignora fotografias repetidas (o backend antigo repetia-as uma vez por especificacao)", () => {
+    const repeated = [image(1, 0, true), image(2, 1), image(1, 0, true), image(2, 1), image(1, 0, true), image(2, 1)];
+    assert.deepEqual(orderedImages(repeated).map((item) => item.id), [1, 2]);
+  });
+
   it("sem principal marcada, a capa e a primeira; sem fotografias nao ha capa", () => {
     assert.equal(coverImage([image(5, 1), image(4, 0)]).id, 4);
     assert.equal(coverImage([]), null);
