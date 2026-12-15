@@ -23,6 +23,16 @@ import {
   toQuoteLinePrices,
   type LinePrices,
 } from "@/lib/admin/quote-lines";
+import {
+  firstGroupWithoutRate,
+  groupLinesByRoute,
+  initialLineRoutes,
+  previewRouteGroup,
+  sumRouteGroups,
+  toRouteGroupAdjustments,
+  toRoutedLinePrices,
+  type RouteGroupPreview,
+} from "@/lib/admin/quote-routes";
 import { canManageFinance, canManageOrders } from "@/lib/admin/permissions";
 import type {
   ExchangeRate,
@@ -265,7 +275,21 @@ async function fetchActiveQuoteLines(orderId: string): Promise<OrderLine[]> {
 function withLinePrices(draft: ExternalOrderDraft, lines: OrderLine[]): ExternalOrderDraft {
   if (!quotesPerProduct(lines)) return draft;
   const linePrices = initialLinePrices(lines, draft.linePrices);
-  return withComputedTotals({ ...draft, linePrices, baseAmount: linesBaseAmount(lines, linePrices) });
+  const lineRoutes = initialLineRoutes(lines, draft.lineRoutes);
+  return withComputedTotals({ ...draft, linePrices, lineRoutes, baseAmount: linesBaseAmount(lines, linePrices) });
+}
+
+type GroupRate = { rate: number | null; error: string };
+
+// Moedas das rotas quando os produtos tem rotas diferentes ("" = uma so rota), para carregar o cambio de cada uma.
+function multiRouteCurrencies(draft: ExternalOrderDraft | null, lines: OrderLine[], routes: ShippingRouteOption[]) {
+  if (!draft || !quotesPerProduct(lines)) return "";
+  const groups = groupLinesByRoute(lines, draft.lineRoutes, draft.routeId);
+  if (groups.length < 2) return "";
+  const currencies = groups
+    .map((group) => routes.find((route) => route.id === group.routeId)?.currencyCode)
+    .filter((code): code is string => Boolean(code));
+  return Array.from(new Set(currencies)).sort().join(",");
 }
 
 function normalizeDraft(
@@ -312,6 +336,8 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
   const [quoteLines, setQuoteLines] = useState<OrderLine[]>([]);
   const [quoteOptions, setQuoteOptions] = useState<QuoteOptionsResponse | null>(null);
   const [activeRate, setActiveRate] = useState<ExchangeRate | null>(null);
+  // Cotacao com varias rotas: cambio activo de cada moeda (por codigo).
+  const [groupRates, setGroupRates] = useState<Record<string, GroupRate>>({});
   const [activeRateError, setActiveRateError] = useState("");
   const [isRateLoading, setIsRateLoading] = useState(false);
   const [useManualExchangeRate, setUseManualExchangeRate] = useState(false);
@@ -467,6 +493,35 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
     setUseManualExchangeRate(false);
   }, [canUseManualExchangeRate]);
 
+  const groupCurrencies = useMemo(
+    () => multiRouteCurrencies(draft, quoteLines, quoteOptions?.routes ?? []),
+    [draft, quoteLines, quoteOptions],
+  );
+
+  useEffect(() => {
+    if (!groupCurrencies) return;
+    let cancelled = false;
+    // Cambio activo de cada moeda das rotas (o mesmo que o backend usa quando nao ha cambio manual).
+    void Promise.all(groupCurrencies.split(",").map(async (currency) => {
+      try {
+        const rate = await adminApiFetch<ExchangeRate>(`/api/admin/exchange-rates/active?baseCurrency=${currency}&targetCurrency=MZN`);
+        return [currency, { rate: Number(rate.rate || 0) || null, error: "" }] as const;
+      } catch (rateError) {
+        return [currency, {
+          rate: null,
+          error: getErrorStatus(rateError) === 403
+            ? "Sem permissao para consultar taxa de cambio."
+            : `Configure a taxa ${currency} -> MZN em Financas.`,
+        }] as const;
+      }
+    })).then((entries) => {
+      if (!cancelled) setGroupRates((current) => ({ ...current, ...Object.fromEntries(entries) }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [groupCurrencies]);
+
   useEffect(() => {
     if (!clarificationToast) return;
 
@@ -482,6 +537,27 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
     });
   }
 
+  function updateLineRoute(lineId: number, routeId: number | null) {
+    setDraft((current) => {
+      if (!current) return current;
+      const lineRoutes = { ...(current.lineRoutes ?? {}) };
+      if (routeId == null) delete lineRoutes[String(lineId)];
+      else lineRoutes[String(lineId)] = routeId;
+      return withComputedTotals({ ...current, lineRoutes });
+    });
+  }
+
+  function updateRouteAdjustment(routeId: number, patch: { exchangeRate?: number | null; shippingFee?: number | null }) {
+    setDraft((current) => {
+      if (!current) return current;
+      const previous = current.routeAdjustments?.[String(routeId)] ?? {};
+      return withComputedTotals({
+        ...current,
+        routeAdjustments: { ...(current.routeAdjustments ?? {}), [String(routeId)]: { ...previous, ...patch } },
+      });
+    });
+  }
+
   function updateDraft(next: Partial<ExternalOrderDraft>) {
     setDraft((current) => {
       if (!current) {
@@ -492,7 +568,7 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
     });
   }
 
-  const summary = useMemo(() => {
+  const singleRouteSummary = useMemo(() => {
     if (!draft) {
       return buildSummary(
         withComputedTotals({
@@ -629,20 +705,25 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
     const exchangeRateToUse = useManualExchangeRate
       ? Number(draft.exchangeRate || 0)
       : Number(activeRate?.rate || 0);
+    // Varias rotas: o cambio e de cada grupo (ja validado em getQuotePublishBlockReason).
+    const sendingGroups = quotesPerProduct(quoteLines) ? groupLinesByRoute(quoteLines, draft.lineRoutes, draft.routeId) : [];
+    const sendingMultiRoute = sendingGroups.length >= 2;
 
-    if (!useManualExchangeRate && !activeRate) {
-      setError(`Configure a taxa ${currency} → MZN em Finanças antes de enviar esta cotação.`);
-      return;
-    }
+    if (!sendingMultiRoute) {
+      if (!useManualExchangeRate && !activeRate) {
+        setError(`Configure a taxa ${currency} → MZN em Finanças antes de enviar esta cotação.`);
+        return;
+      }
 
-    if (useManualExchangeRate && exchangeRateToUse <= 0) {
-      setError("Informe um câmbio manual maior que zero antes de enviar a cotação.");
-      return;
-    }
+      if (useManualExchangeRate && exchangeRateToUse <= 0) {
+        setError("Informe um câmbio manual maior que zero antes de enviar a cotação.");
+        return;
+      }
 
-    if (Number(draft.baseAmount || 0) > 0 && exchangeRateToUse <= 0) {
-      setError("A taxa de câmbio não pode ser zero. Aguarda o carregamento da taxa ou usa uma taxa manual.");
-      return;
+      if (Number(draft.baseAmount || 0) > 0 && exchangeRateToUse <= 0) {
+        setError("A taxa de câmbio não pode ser zero. Aguarda o carregamento da taxa ou usa uma taxa manual.");
+        return;
+      }
     }
 
     setIsPublishingQuote(true);
@@ -666,11 +747,15 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
       };
 
       if (perProduct) {
-        payload.lines = toQuoteLinePrices(quoteLines, draft.linePrices ?? {});
+        payload.lines = sendingMultiRoute
+          ? toRoutedLinePrices(quoteLines, draft.linePrices ?? {}, draft.lineRoutes ?? {}, draft.routeId)
+          : toQuoteLinePrices(quoteLines, draft.linePrices ?? {});
         payload.baseAmount = linesBaseAmount(quoteLines, draft.linePrices ?? {});
       }
 
-      if (useManualExchangeRate) {
+      if (sendingMultiRoute) {
+        payload.routeGroups = toRouteGroupAdjustments(sendingGroups, draft.routeAdjustments);
+      } else if (useManualExchangeRate) {
         payload.exchangeRate = exchangeRateToUse;
       }
 
@@ -782,6 +867,34 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
   // A que produto pertence cada foto, lido do texto do pedido (ver lib/admin/order-request-photos.ts).
   const screenshotLabels = describeRequestPhotos(detail.originalRawMessage, screenshotUrls.length);
   const perProduct = quotesPerProduct(quoteLines);
+  const routeOptions = quoteOptions?.routes ?? [];
+  const routeGroupLines = perProduct ? groupLinesByRoute(quoteLines, draft.lineRoutes, draft.routeId) : [];
+  // Produtos de rotas diferentes: um grupo por rota (moeda, cambio, transporte e taxas da rota), um so total.
+  const multiRoute = routeGroupLines.length >= 2;
+  const routeGroupPreviews: RouteGroupPreview[] = multiRoute
+    ? routeGroupLines.map((group) => {
+        const route = routeOptions.find((item) => item.id === group.routeId) ?? null;
+        const adjustment = draft.routeAdjustments?.[String(group.routeId)];
+        const manualRate = Number(adjustment?.exchangeRate || 0);
+        const rate = manualRate > 0 ? manualRate : Number(groupRates[String(route?.currencyCode)]?.rate || 0);
+        return previewRouteGroup(group, route, draft.linePrices ?? {}, rate, adjustment);
+      })
+    : [];
+  const multiTotals = sumRouteGroups(routeGroupPreviews);
+  const summary: QuoteSummary = multiRoute
+    ? {
+        productValue: multiTotals.productMzn,
+        shippingValue: multiTotals.shippingMzn,
+        subtotalConverted: multiTotals.productMzn + multiTotals.shippingMzn,
+        returnRiskValue: multiTotals.riskMzn,
+        operationalCostValue: multiTotals.customsMzn,
+        siteBaseValue: multiTotals.productMzn,
+        siteFeeValue: multiTotals.siteMzn,
+        totalFinal: multiTotals.totalMzn,
+        margin: multiTotals.totalMzn > 0 ? (multiTotals.siteMzn / multiTotals.totalMzn) * 100 : 0,
+        lowMargin: multiTotals.totalMzn > 0 && (multiTotals.siteMzn / multiTotals.totalMzn) * 100 < 5,
+      }
+    : singleRouteSummary;
   const pendingClarification =
     Boolean(detail.needsClarification) || detail.activeClarificationRequest?.status === "PENDING";
   const answeredClarification =
@@ -808,6 +921,22 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
   function getQuotePublishBlockReason(): string | null {
     if (!draft) {
       return "Carrega o rascunho da cotacao antes de publicar.";
+    }
+
+    if (multiRoute) {
+      const missingPrice = firstLineWithoutPrice(quoteLines, draft.linePrices ?? {});
+      if (missingPrice) {
+        return `Indica o preco do produto ${missingPrice.lineNo}.`;
+      }
+      const unknownRoute = routeGroupPreviews.find((group) => !group.route);
+      if (unknownRoute) {
+        return "Uma das rotas escolhidas ja nao esta activa. Escolhe outra rota para esses produtos.";
+      }
+      const withoutRate = firstGroupWithoutRate(routeGroupPreviews);
+      if (withoutRate) {
+        return `Configure a taxa ${withoutRate.currency} -> MZN em Financas (rota ${withoutRate.route?.name}) antes de publicar a cotacao.`;
+      }
+      return null;
     }
 
     if (!selectedCurrency) {
@@ -1291,6 +1420,7 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
                 ) : null}
               </label>
 
+              {!multiRoute ? (<>
               <label className="block">
                 <span className="mb-2 block text-sm font-medium text-[var(--color-text-secondary)]">
                   Moeda base
@@ -1378,15 +1508,20 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
                   </div>
                 ) : null}
               </div>
+              </>) : null}
 
               {perProduct ? (
                 <fieldset className="min-w-0">
                   <legend className="mb-2 block text-sm font-medium text-[var(--color-text-secondary)]">
-                    Preco de cada produto (unidade, em {selectedCurrency})
+                    {multiRoute
+                      ? "Preco de cada produto (unidade, na moeda da rota do produto)"
+                      : `Preco de cada produto (unidade, em ${selectedCurrency})`}
                   </legend>
                   <div className="space-y-2">
                     {quoteLines.map((line) => {
                       const unit = Number(draft.linePrices?.[String(line.id)] || 0);
+                      const lineRoute = routeOptions.find((route) => route.id === (draft.lineRoutes?.[String(line.id)] ?? draft.routeId));
+                      const lineCurrency = multiRoute ? String(lineRoute?.currencyCode || selectedCurrency) : selectedCurrency;
                       return (
                         <label key={line.id} className="block rounded-2xl bg-[var(--color-background-secondary)] px-3 py-2">
                           <span className="flex items-center justify-between gap-2 text-xs font-semibold text-[var(--color-text-primary)]">
@@ -1406,17 +1541,38 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
                           />
                           {unit > 0 && line.quantity > 1 ? (
                             <span className="mt-1 block text-xs text-[var(--color-text-secondary)]">
-                              {line.quantity} x {unit} = {Math.round(unit * line.quantity * 100) / 100} {selectedCurrency}
+                              {line.quantity} x {unit} = {Math.round(unit * line.quantity * 100) / 100} {lineCurrency}
                             </span>
+                          ) : null}
+                          {routeOptions.length > 1 ? (
+                            <select
+                              aria-label={`Rota do produto ${line.lineNo}`}
+                              value={draft.lineRoutes?.[String(line.id)] ?? ""}
+                              onChange={(event) => updateLineRoute(line.id, event.target.value ? Number(event.target.value) : null)}
+                              className="admin-input mt-2 h-10 py-1 text-xs"
+                            >
+                              <option value="">Rota da cotacao{selectedRoute ? ` (${selectedRoute.name})` : ""}</option>
+                              {routeOptions.map((route) => (
+                                <option key={route.id} value={route.id}>
+                                  {route.name} - {route.currencyCode}
+                                </option>
+                              ))}
+                            </select>
                           ) : null}
                         </label>
                       );
                     })}
                   </div>
-                  <p className="mt-2 text-xs text-[var(--color-text-secondary)]">
-                    Produtos: {draft.baseAmount} {selectedCurrency} · equivale a {formatMoney(summary.productValue)} com a taxa ativa.
-                    O envio e as taxas abaixo sao do pedido inteiro.
-                  </p>
+                  {multiRoute ? (
+                    <p className="mt-2 text-xs text-[var(--color-text-secondary)]">
+                      Produtos de rotas diferentes: cada rota e um grupo com o seu cambio, transporte e taxas. O cliente paga um so total em MZN.
+                    </p>
+                  ) : (
+                    <p className="mt-2 text-xs text-[var(--color-text-secondary)]">
+                      Produtos: {draft.baseAmount} {selectedCurrency} · equivale a {formatMoney(summary.productValue)} com a taxa ativa.
+                      O envio e as taxas abaixo sao do pedido inteiro. Se algum produto vem de outro pais, escolhe a rota dele.
+                    </p>
+                  )}
                 </fieldset>
               ) : (
                 <label className="block">
@@ -1439,6 +1595,20 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
                 </label>
               )}
 
+              {multiRoute ? (
+                <div className="md:col-span-2">
+                  <RouteGroupsPanel
+                    groups={routeGroupPreviews}
+                    groupRates={groupRates}
+                    adjustments={draft.routeAdjustments ?? {}}
+                    canUseManualExchangeRate={canUseManualExchangeRate}
+                    onAdjust={updateRouteAdjustment}
+                    total={multiTotals.totalMzn}
+                  />
+                </div>
+              ) : null}
+
+              {!multiRoute ? (<>
               <label className="block">
                 <span className="mb-2 block text-sm font-medium text-[var(--color-text-secondary)]">
                   Taxa de envio {selectedRouteLabel} (na moeda de origem)
@@ -1544,6 +1714,7 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
                   Cobrada sobre o valor do produto ajustado, sem incluir transporte.
                 </p>
               </label>
+              </>) : null}
             </div>
 
             <section className="mt-5 rounded-[24px] border border-[var(--color-border)] bg-[var(--color-background-tertiary)] p-5">
@@ -1561,7 +1732,7 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
                   <strong>{formatMoney(summary.productValue)}</strong>
                 </div>
                 <div className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--color-background-secondary)] px-4 py-3 text-sm">
-                  <span>Envio {selectedRouteLabel}</span>
+                  <span>{multiRoute ? `Envio (${routeGroupPreviews.length} rotas)` : `Envio ${selectedRouteLabel}`}</span>
                   <strong>{formatMoney(summary.shippingValue)}</strong>
                 </div>
                 <div className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--color-background-secondary)] px-4 py-3 text-sm">
@@ -1573,7 +1744,7 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
                   <strong>{formatMoney(summary.returnRiskValue)}</strong>
                 </div>
                 <div className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--color-background-secondary)] px-4 py-3 text-sm">
-                  <span>Alfandega ({customsDisplay(draft.customsType, draft.customsValue ?? draft.operationalCostPercentage)})</span>
+                  <span>{multiRoute ? "Alfandega (de cada rota)" : `Alfandega (${customsDisplay(draft.customsType, draft.customsValue ?? draft.operationalCostPercentage)})`}</span>
                   <strong>{formatMoney(summary.operationalCostValue)}</strong>
                 </div>
                 <div className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--color-background-secondary)] px-4 py-3 text-sm">
@@ -2312,5 +2483,114 @@ function QuoteProductCards({ lines }: { lines: OrderLine[] }) {
         );
       })}
     </ol>
+  );
+}
+
+/** Prazo da rota: o texto pronto ou, senao, os dias minimo e maximo (como o backend guarda na cotacao). */
+function routeDaysLabel(route: ShippingRouteOption | null) {
+  if (route?.estimatedDaysLabel) return route.estimatedDaysLabel;
+  const min = route?.estimatedMinDays;
+  const max = route?.estimatedMaxDays;
+  if (min != null && max != null) return `${min}-${max} dias`;
+  if (min != null || max != null) return `${min ?? max} dias`;
+  return "a confirmar";
+}
+
+/** Cotacao com varias rotas: um cartao por rota, com o cambio, o transporte e as taxas desse grupo. */
+function RouteGroupsPanel({
+  groups,
+  groupRates,
+  adjustments,
+  canUseManualExchangeRate,
+  onAdjust,
+  total,
+}: {
+  groups: RouteGroupPreview[];
+  groupRates: Record<string, GroupRate>;
+  adjustments: Record<string, { exchangeRate?: number | null; shippingFee?: number | null }>;
+  canUseManualExchangeRate: boolean;
+  onAdjust: (routeId: number, patch: { exchangeRate?: number | null; shippingFee?: number | null }) => void;
+  total: number;
+}) {
+  return (
+    <section className="rounded-[24px] border border-[var(--color-border)] bg-[var(--color-background-tertiary)] p-4" aria-label="Grupos por rota">
+      <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[var(--color-danger)]">Grupos por rota ({groups.length})</p>
+      <div className="mt-3 grid gap-3 lg:grid-cols-2">
+        {groups.map((group, index) => {
+          const route = group.route;
+          const adjustment = adjustments[String(group.routeId)] ?? {};
+          const finance = groupRates[group.currency];
+          const manualRate = Number(adjustment.exchangeRate || 0);
+          const customs = route?.customsType === "FIXED"
+            ? "fixa"
+            : `${Number(route?.customsValue ?? route?.customsPercent ?? 0)}%`;
+          return (
+            <article key={group.routeId} className="min-w-0 rounded-2xl border border-[var(--color-border)] bg-[var(--color-background-secondary)] p-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="font-[family-name:var(--font-sora)] text-sm font-semibold">
+                  Grupo {index + 1} · {route?.name || "Rota inactiva"}
+                </h3>
+                <span className="text-xs font-semibold text-[var(--color-text-secondary)]">
+                  {group.currency || "?"} · Prazo {routeDaysLabel(route)}
+                </span>
+              </div>
+              <ul className="mt-2 space-y-1 text-xs text-[var(--color-text-secondary)]">
+                {group.lines.map((line) => (
+                  <li key={line.id}>
+                    Produto {line.lineNo} · {lineStoreLabel(line.store)} · x {line.quantity}
+                  </li>
+                ))}
+              </ul>
+
+              <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                <label className="block text-xs font-medium text-[var(--color-text-secondary)]">
+                  Cambio (MZN por 1 {group.currency})
+                  <span className="mt-1 block text-sm font-semibold text-[var(--color-text-primary)]">
+                    {finance?.rate ? `${formatRate(finance.rate)} (Financas)` : finance?.error || "A carregar..."}
+                  </span>
+                  {canUseManualExchangeRate ? (
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.0001"
+                      aria-label={`Cambio manual da rota ${route?.name ?? group.routeId}`}
+                      placeholder="Manual (opcional)"
+                      value={manualRate > 0 ? String(manualRate) : ""}
+                      onChange={(event) => onAdjust(group.routeId, { exchangeRate: Number(event.target.value || 0) || null })}
+                      className="admin-input mt-1 h-10 w-full min-w-0 px-3 py-1 text-sm"
+                    />
+                  ) : null}
+                </label>
+                <label className="block text-xs font-medium text-[var(--color-text-secondary)]">
+                  Transporte ({group.currency})
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    aria-label={`Transporte da rota ${route?.name ?? group.routeId}`}
+                    value={group.shippingOrigin > 0 ? String(group.shippingOrigin) : ""}
+                    onChange={(event) => onAdjust(group.routeId, { shippingFee: Number(event.target.value || 0) || null })}
+                    className="admin-input mt-1 h-10 w-full min-w-0 px-3 py-1 text-sm"
+                  />
+                </label>
+              </div>
+
+              <dl className="mt-3 space-y-1 text-xs">
+                <div className="flex justify-between gap-2"><dt>Produtos ({group.productOrigin} {group.currency})</dt><dd className="font-semibold">{formatMoney(group.productMzn)}</dd></div>
+                <div className="flex justify-between gap-2"><dt>Transporte</dt><dd className="font-semibold">{formatMoney(group.shippingMzn)}</dd></div>
+                <div className="flex justify-between gap-2"><dt>Reserva de risco ({Number(route?.riskPercent || 0)}%)</dt><dd className="font-semibold">{formatMoney(group.riskMzn)}</dd></div>
+                <div className="flex justify-between gap-2"><dt>Alfandega ({customs})</dt><dd className="font-semibold">{formatMoney(group.customsMzn)}</dd></div>
+                <div className="flex justify-between gap-2"><dt>Taxa do site ({Number(route?.sitePercent || 0)}%)</dt><dd className="font-semibold">{formatMoney(group.siteMzn)}</dd></div>
+                <div className="flex justify-between gap-2 border-t border-[var(--color-border)] pt-1 text-sm"><dt className="font-semibold">Total do grupo</dt><dd className="font-semibold">{formatMoney(group.totalMzn)}</dd></div>
+              </dl>
+            </article>
+          );
+        })}
+      </div>
+      <p className="mt-3 flex items-center justify-between rounded-2xl bg-[var(--color-background-secondary)] px-4 py-3 text-sm">
+        <span className="font-semibold">Total do pedido (um so pagamento)</span>
+        <strong className="font-[family-name:var(--font-sora)] text-[var(--color-danger)]">{formatMoney(total)}</strong>
+      </p>
+    </section>
   );
 }

@@ -64,11 +64,11 @@ describe("cotacao por produto — ecra e BFF", () => {
   it("carrega os produtos do pedido e mostra cada um com as suas fotos", () => {
     assert.match(view, /`\/api\/admin\/billing\/orders\/\$\{orderId\}\/external-lines`/);
     assert.match(view, /<QuoteProductCards lines=\{quoteLines\} \/>/);
-    assert.match(view, /Preco de cada produto \(unidade, em \{selectedCurrency\}\)/);
+    assert.match(view, /`Preco de cada produto \(unidade, em \$\{selectedCurrency\}\)`/);
   });
 
   it("publica o preco de cada produto e recusa produto sem preco", () => {
-    assert.match(view, /payload\.lines = toQuoteLinePrices\(quoteLines, draft\.linePrices \?\? \{\}\)/);
+    assert.match(view, /: toQuoteLinePrices\(quoteLines, draft\.linePrices \?\? \{\}\)/);
     assert.match(view, /Indica o preco do produto \$\{missing\.lineNo\}\./);
   });
 

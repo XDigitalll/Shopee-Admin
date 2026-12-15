@@ -20,7 +20,7 @@ type ExistingOrderResponse = {
 };
 
 function normalizePayload(payload: QuoteSubmissionPayload) {
-  const normalized: Record<string, number | string | null | { lineId: number; unitPrice: number }[]> = {
+  const normalized: Record<string, unknown> = {
     baseAmount: Number(payload.baseAmount || 0),
     routeId: payload.routeId ?? null,
     shippingFee: Number(payload.shippingFee || 0),
@@ -40,7 +40,20 @@ function normalizePayload(payload: QuoteSubmissionPayload) {
 
   // Cotacao por produto: preco unitario de cada produto (o backend recalcula o valor dos produtos).
   if (Array.isArray(payload.lines) && payload.lines.length) {
-    normalized.lines = payload.lines.map((line) => ({ lineId: Number(line.lineId), unitPrice: Number(line.unitPrice || 0) }));
+    normalized.lines = payload.lines.map((line) => ({
+      lineId: Number(line.lineId),
+      unitPrice: Number(line.unitPrice || 0),
+      // Cotacao com varias rotas: rota de cada produto (o backend agrupa por rota).
+      ...(line.routeId != null ? { routeId: Number(line.routeId) } : {}),
+    }));
+  }
+
+  if (Array.isArray(payload.routeGroups) && payload.routeGroups.length) {
+    normalized.routeGroups = payload.routeGroups.map((group) => ({
+      routeId: Number(group.routeId),
+      ...(group.exchangeRate ? { exchangeRate: Number(group.exchangeRate) } : {}),
+      ...(group.shippingFee ? { shippingFee: Number(group.shippingFee) } : {}),
+    }));
   }
 
   return normalized;
