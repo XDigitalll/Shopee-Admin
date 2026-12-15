@@ -21,6 +21,7 @@ import { formatMoney, formatRelativePercent, humanizeRole } from "@/lib/admin/fo
 import { buildPhoneHref, buildWhatsAppUrl } from "@/lib/admin/whatsapp";
 import { isDeliveryActionRequired } from "@/lib/admin/operational-queue";
 import { canManageDelivery } from "@/lib/admin/permissions";
+import { PAYSUITE_ENABLED } from "@/lib/admin/payment-config";
 import type {
   DeliveryActiveOrder,
   DeliveryDriver,
@@ -182,6 +183,13 @@ function hasPendingDeliveryCharge(order: DeliveryActiveOrder) {
     || Number(order.remainingAmountOnDelivery ?? 0) > 0
   ) && !isDeliveryPaymentResolved(order);
 }
+
+// Cobrança enviada ao cliente pela página de pagamento. Internamente o backend marca-a como "PAYSUITE"
+// (não contacta a PaySuite neste passo); com a PaySuite desligada o cliente paga por transferência e envia comprovativo.
+const ACTIVE_CHARGE_MESSAGE = PAYSUITE_ENABLED
+  ? "Ja existe uma cobranca PaySuite em curso para este pedido."
+  : "Ja foi pedido o pagamento ao cliente. Aguarda o comprovativo antes de cobrar de outra forma.";
+const CLIENT_PAYMENT_MODE = PAYSUITE_ENABLED ? "paysuite" : "manual";
 
 function hasActiveCodPaySuiteCharge(order: DeliveryActiveOrder) {
   const paymentStatus = String(order.paymentStatus ?? "").toUpperCase();
@@ -1547,7 +1555,7 @@ export function DeliveryActiveView() {
       return;
     }
     if (hasActiveCodPaySuiteCharge(freshOrder)) {
-      setFeedback({ tone: "error", message: "Ja existe uma cobranca PaySuite em curso para este pedido." });
+      setFeedback({ tone: "error", message: ACTIVE_CHARGE_MESSAGE });
       setCollectionModal((current) => current && current.order.id === order.id ? { ...current, order: freshOrder } : current);
       return;
     }
@@ -1558,7 +1566,7 @@ export function DeliveryActiveView() {
     }
     setBusyId(freshOrder.id);
     setCollectionModal((current) => current && current.order.id === order.id ? { ...current, order: freshOrder } : current);
-    setFeedback({ tone: "loading", message: `A preparar link PaySuite para ${freshOrder.number}.` });
+    setFeedback({ tone: "loading", message: PAYSUITE_ENABLED ? `A preparar link PaySuite para ${freshOrder.number}.` : `A pedir o pagamento ao cliente de ${freshOrder.number}.` });
     try {
       const result = await adminApiFetch<DeliveryCollectionResponse>(`/api/admin/delivery/orders/${freshOrder.id}/collection`, {
         method: "POST",
@@ -1566,7 +1574,7 @@ export function DeliveryActiveView() {
           method: "PAYSUITE",
           amount: chargeAmount,
           paySuiteMethod: "MPESA",
-          returnUrl: `${CLIENT_APP_URL}/orders/${freshOrder.id}/payment?mode=paysuite&purpose=delivery`,
+          returnUrl: `${CLIENT_APP_URL}/orders/${freshOrder.id}/payment?mode=${CLIENT_PAYMENT_MODE}&purpose=delivery`,
         }),
       });
       await loadData(true);
@@ -1577,12 +1585,12 @@ export function DeliveryActiveView() {
       setCollectionModal((current) =>
         current && current.order.id === freshOrder.id ? { ...current, paymentUrl } : current,
       );
-      setFeedback({ tone: "success", message: "Link de pagamento enviado ao cliente." });
+      setFeedback({ tone: "success", message: PAYSUITE_ENABLED ? "Link de pagamento enviado ao cliente." : "Pagamento pedido ao cliente. Link copiado: envia-o ao cliente para pagar e enviar o comprovativo." });
       router.refresh();
     } catch (saveError) {
       setFeedback({
         tone: "error",
-        message: saveError instanceof Error ? saveError.message : "Nao foi possivel criar a cobranca PaySuite da entrega.",
+        message: saveError instanceof Error ? saveError.message : (PAYSUITE_ENABLED ? "Nao foi possivel criar a cobranca PaySuite da entrega." : "Nao foi possivel pedir o pagamento ao cliente."),
       });
     } finally {
       setBusyId(null);
@@ -1599,7 +1607,7 @@ export function DeliveryActiveView() {
       return;
     }
     if (hasActiveCodPaySuiteCharge(order)) {
-      setFeedback({ tone: "error", message: "Ja existe uma cobranca PaySuite em curso para este pedido." });
+      setFeedback({ tone: "error", message: ACTIVE_CHARGE_MESSAGE });
       return;
     }
     const chargeAmount = resolveDeliveryChargeAmount(order);
@@ -1646,7 +1654,7 @@ export function DeliveryActiveView() {
       return;
     }
     if (hasActiveCodPaySuiteCharge(order)) {
-      setFeedback({ tone: "error", message: "Ja existe uma cobranca PaySuite em curso para este pedido." });
+      setFeedback({ tone: "error", message: ACTIVE_CHARGE_MESSAGE });
       return;
     }
 
@@ -1808,11 +1816,11 @@ export function DeliveryActiveView() {
                       {activeCodPaySuite ? (
                         <>
                           <div className="rounded-[18px] bg-[#EEF2FF] px-4 py-3 text-sm font-medium text-[#4338CA]">
-                            <p className="font-semibold">Pagamento em curso (PaySuite)</p>
-                            <p className="mt-1 text-xs">Aguarda a confirmacao do cliente antes de cobrar novamente.</p>
+                            <p className="font-semibold">{PAYSUITE_ENABLED ? "Pagamento em curso (PaySuite)" : "Aguardando comprovativo do cliente"}</p>
+                            <p className="mt-1 text-xs">{PAYSUITE_ENABLED ? "Aguarda a confirmacao do cliente antes de cobrar novamente." : "O cliente paga por transferencia e envia o comprovativo. A equipa financeira confirma."}</p>
                           </div>
                           <a
-                            href={`${CLIENT_APP_URL}/orders/${order.id}/payment?mode=paysuite&purpose=delivery`}
+                            href={`${CLIENT_APP_URL}/orders/${order.id}/payment?mode=${CLIENT_PAYMENT_MODE}&purpose=delivery`}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="admin-button-muted justify-center text-center"
@@ -1941,12 +1949,12 @@ export function DeliveryActiveView() {
                   }
                   className="admin-button-danger justify-center disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  Enviar link PaySuite ao cliente
+                  {PAYSUITE_ENABLED ? "Enviar link PaySuite ao cliente" : "Pedir ao cliente: transferencia + comprovativo"}
                 </button>
                 {collectionModal.paymentUrl ? (
                   <div className="rounded-[18px] border border-[#BFDBFE] bg-[#EFF6FF] p-3 text-sm text-[#1D4ED8]">
                     <p className="font-semibold">Link de pagamento gerado e copiado.</p>
-                    <p className="mt-1 text-xs" style={{ color: "#3B82F6" }}>Envia este link ao cliente para ele escolher o método de pagamento.</p>
+                    <p className="mt-1 text-xs" style={{ color: "#3B82F6" }}>{PAYSUITE_ENABLED ? "Envia este link ao cliente para ele escolher o método de pagamento." : "Envia este link ao cliente: ele vê os dados para M-Pesa, e-Mola ou banco e envia o comprovativo."}</p>
                     <p className="mt-1 break-all text-xs">{collectionModal.paymentUrl}</p>
                     <a
                       href={collectionModal.paymentUrl}

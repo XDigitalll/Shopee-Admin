@@ -112,7 +112,8 @@ describe("Phase 4 — client COD/delivery payment flow", () => {
 
       assert.match(page, /searchParams\.get\("mode"\)/);
       assert.match(page, /deliveryMode/);
-      assert.match(page, /(modeParam === "paysuite" \|\| modeParam === "manual")/);
+      // Com a PaySuite desligada, "?mode=paysuite" abre o envio de comprovativo (modo manual).
+      assert.match(page, /modeParam === "manual" \|\| \(modeParam === "paysuite" && !PAYSUITE_ENABLED\)/);
     });
 
     it("hasCodActivePaySuiteUrl gates on deliveryMode === paysuite and hasActiveDeliveryPaymentAttempt", () => {

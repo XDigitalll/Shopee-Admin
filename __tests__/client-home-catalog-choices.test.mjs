@@ -16,13 +16,15 @@ describe("client home catalog choices", () => {
     const source = readClient("app/page.tsx");
 
     assert.match(source, /catalogImage, fetchCatalogProducts, fetchFeaturedCatalogProducts/);
-    assert.match(source, /function CatalogHomeCard\(\{ product \}: \{ product: CatalogProduct \}\)/);
+    // A home usa o mesmo cartão do catálogo (mostra "Preço sob consulta" / "Solicitar cotação").
+    assert.match(source, /<CatalogCard key=\{product\.id\} product=\{product\} \/>/);
+    const card = readClient("components/catalog/catalog-card.tsx");
     assert.match(source, /\{MADE_TO_ORDER\.label\}/);
     assert.match(source, /Produtos selecionados para encomenda/);
     assert.match(source, /Escolhidos pela ShopeeMz\. Encomendamos para ti, com preço final em Meticais\./);
     assert.match(source, /Ver todos os produtos por encomenda/);
-    assert.match(source, /Ver produto/);
-    assert.match(source, /href=\{`\/catalogo\/\$\{product\.slug\}`\}/);
+    assert.match(card, /Ver produto/);
+    assert.match(card, /href=\{`\/catalogo\/\$\{product\.slug\}`\}/);
     assert.doesNotMatch(source, /CatalogGrid/);
     assert.doesNotMatch(source, /CatalogOrderButton/);
 
@@ -34,12 +36,11 @@ describe("client home catalog choices", () => {
 
   it("hides unavailable choices and falls back to recommended catalog products", () => {
     const source = readClient("app/page.tsx");
-    const cardStart = source.indexOf("function CatalogHomeCard");
-    const cardEnd = source.indexOf("function ShopeeChoicesSection");
-    const cardSource = source.slice(cardStart, cardEnd);
+    const cardSource = readClient("components/catalog/catalog-card.tsx");
 
     assert.match(source, /function getHomeChoiceProducts\(products: CatalogProduct\[\]\)/);
-    assert.match(source, /catalogImage\(product\) && Number\(product\.finalPrice\) > 0/);
+    // Produtos "sob consulta" (sem preço) também aparecem na home.
+    assert.match(source, /catalogImage\(product\)\s*&& \(product\.pricingMode === "QUOTE_REQUIRED" \|\| Number\(product\.finalPrice\) > 0\)/);
     assert.match(source, /if \(error\) \{\s*return null;\s*\}/);
     assert.match(source, /if \(!loading && products\.length === 0\) \{\s*return null;\s*\}/);
     assert.match(source, /const fallback = await fetchCatalogProducts\(params\)/);

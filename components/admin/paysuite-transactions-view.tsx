@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { WhatsAppPhone } from "@/components/admin/whatsapp-link";
 import { adminApiFetch } from "@/lib/admin/api-client";
 import { formatMoney } from "@/lib/admin/format";
+import { PAYSUITE_ENABLED } from "@/lib/admin/payment-config";
 import type { AdminPaymentListItem, AdminPaymentsPageResponse } from "@/lib/admin/types";
 
 type AdminAction = "resend" | "recreate" | "sync";
@@ -277,47 +278,56 @@ function DetailDrawer({
           <section>
             <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]">Ações</p>
             <div className="space-y-2">
-              <AdminActionButton
-                label="Reenviar link de pagamento"
-                busyLabel="A reenviar..."
-                busy={busyAction === "resend"}
-                disabled={busyAction !== null || isCancelled}
-                onClick={() => void runAction("resend")}
-              />
-              {pendingConfirm === "recreate" ? (
-                <div className="rounded-xl border border-[#FECACA] bg-[#FFF5F5] px-4 py-3 space-y-3">
-                  <p className="text-sm font-black text-[#991B1B]">Confirmar recriação de pagamento</p>
-                  <p className="text-xs leading-5 text-[#7F1D1D]">
-                    Isto vai criar uma <strong>nova transação PaySuite</strong>. Se o cliente já pagou
-                    a transação anterior, pode ser cobrado duas vezes. Usa esta ação apenas se a
-                    transação anterior estiver definitivamente expirada ou cancelada.
-                  </p>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      disabled={busyAction !== null}
-                      onClick={() => { setPendingConfirm(null); void runAction("recreate"); }}
-                      className="rounded-lg bg-[#DC2626] px-4 py-2 text-xs font-black text-white disabled:opacity-40"
-                    >
-                      {busyAction === "recreate" ? "A recriar..." : "Sim, recriar pagamento"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPendingConfirm(null)}
-                      className="rounded-lg border border-[var(--color-border)] px-4 py-2 text-xs font-semibold text-[var(--color-text-primary)]"
-                    >
-                      Cancelar
-                    </button>
-                  </div>
-                </div>
-              ) : (
+              {PAYSUITE_ENABLED ? (
+                <>
                 <AdminActionButton
-                  label="Recriar pagamento"
-                  busyLabel="A recriar..."
-                  busy={busyAction === "recreate"}
+                  label="Reenviar link de pagamento"
+                  busyLabel="A reenviar..."
+                  busy={busyAction === "resend"}
                   disabled={busyAction !== null || isCancelled}
-                  onClick={() => setPendingConfirm("recreate")}
+                  onClick={() => void runAction("resend")}
                 />
+                {pendingConfirm === "recreate" ? (
+                  <div className="rounded-xl border border-[#FECACA] bg-[#FFF5F5] px-4 py-3 space-y-3">
+                    <p className="text-sm font-black text-[#991B1B]">Confirmar recriação de pagamento</p>
+                    <p className="text-xs leading-5 text-[#7F1D1D]">
+                      Isto vai criar uma <strong>nova transação PaySuite</strong>. Se o cliente já pagou
+                      a transação anterior, pode ser cobrado duas vezes. Usa esta ação apenas se a
+                      transação anterior estiver definitivamente expirada ou cancelada.
+                    </p>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => { setPendingConfirm(null); void runAction("recreate"); }}
+                        className="rounded-lg bg-[#DC2626] px-4 py-2 text-xs font-black text-white disabled:opacity-40"
+                      >
+                        {busyAction === "recreate" ? "A recriar..." : "Sim, recriar pagamento"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingConfirm(null)}
+                        className="rounded-lg border border-[var(--color-border)] px-4 py-2 text-xs font-semibold text-[var(--color-text-primary)]"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <AdminActionButton
+                    label="Recriar pagamento"
+                    busyLabel="A recriar..."
+                    busy={busyAction === "recreate"}
+                    disabled={busyAction !== null || isCancelled}
+                    onClick={() => setPendingConfirm("recreate")}
+                  />
+                )}
+                </>
+              ) : (
+                <p className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-4 py-3 text-xs leading-5 text-[#92400E]">
+                  A PaySuite está desligada: não é possível reenviar nem recriar cobranças online. Os clientes pagam por
+                  transferência e enviam comprovativo (fila de Pagamentos). A sincronização serve para fechar pagamentos antigos.
+                </p>
               )}
               <AdminActionButton
                 label="Sincronizar estado com PaySuite"
