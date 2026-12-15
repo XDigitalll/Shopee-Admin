@@ -329,7 +329,7 @@ export function DeliveryPageFrame({
   const canManageDrivers = canManageDelivery(profile);
 
   const tabClass = (active: boolean) =>
-    `shrink-0 rounded-full border px-3.5 py-2 text-sm font-semibold transition sm:px-4 ${
+    `inline-flex min-h-10 flex-auto items-center justify-center whitespace-nowrap rounded-full border px-3.5 py-2 text-center text-sm font-semibold transition sm:flex-none sm:px-4 ${
       active
         ? "border-[#E8431A] bg-[rgba(232,67,26,0.16)] text-[#FF8066] shadow-[0_10px_24px_rgba(232,67,26,0.12)]"
         : "border-[var(--color-border)] bg-[var(--color-background-secondary)] text-[var(--color-text-secondary)] hover:border-[rgba(232,67,26,0.28)] hover:text-[var(--color-danger)]"
@@ -350,9 +350,9 @@ export function DeliveryPageFrame({
             <div className="flex flex-wrap gap-2 sm:gap-3 [&>*]:min-h-11 [&>*]:flex-1 [&>*]:justify-center sm:[&>*]:flex-none">{actions}</div>
           ) : null}
         </div>
-        {/* No telemovel os separadores ficam numa linha que desliza para o lado. */}
+        {/* No telemovel os separadores passam para a linha seguinte (nada fica escondido) e enchem a largura. */}
         <nav aria-label="Seccoes de entregas" className="px-4 py-3 sm:px-6 sm:py-5">
-          <div className="-mx-4 flex gap-2 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 [&::-webkit-scrollbar]:hidden">
+          <div className="flex flex-wrap gap-2">
             {deliveryTabs.map((tab) => (
               <Link
                 key={tab.href}

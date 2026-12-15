@@ -100,10 +100,9 @@ describe("delivery estimate is stored in whole hours", () => {
 });
 
 describe("delivery screens on a phone", () => {
-  it("tabs stay on one horizontally scrollable row", () => {
+  it("tabs wrap to the next line and fill the width, so none is hidden", () => {
     assert.match(deliveryModule, /aria-label="Seccoes de entregas"/);
-    assert.match(deliveryModule, /overflow-x-auto/);
-    assert.match(deliveryModule, /shrink-0 rounded-full border/);
+    assert.match(deliveryModule, /min-h-10 flex-auto items-center justify-center whitespace-nowrap rounded-full border/);
   });
 
   it("address card has three finger-size actions and folds the field breakdown", () => {

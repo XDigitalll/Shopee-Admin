@@ -170,3 +170,12 @@ describe("prepaid order: door collection charges only the delivery fee", () => {
     assert.match(moduleSource, /collectionModal\.order\.deliveryFeePrepaid \? null : \(\s*<button/);
   });
 });
+
+describe("delivery tabs on mobile", () => {
+  const moduleSource = fs.readFileSync(path.join(root, "components/admin/delivery-module.tsx"), "utf8");
+  it("wraps the tabs instead of hiding them in a sideways scroll", () => {
+    const nav = moduleSource.slice(moduleSource.indexOf('aria-label="Seccoes de entregas"'), moduleSource.indexOf("</nav>"));
+    assert.match(nav, /className="flex flex-wrap gap-2"/);
+    assert.doesNotMatch(nav, /overflow-x-auto/);
+  });
+});
