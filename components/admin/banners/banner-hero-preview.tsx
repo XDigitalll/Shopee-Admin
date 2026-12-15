@@ -61,7 +61,7 @@ export function BannerHeroPreview({
   dotCount?: number;
 }) {
   const mode = normalizeDisplayMode(banner.displayMode);
-  const frame = bannerFrameSize(device, mode);
+  const frame = bannerFrameSize(device); // mesma altura nos dois modos (como o hero da loja)
   const image = resolveBannerImage(banner, device);
   const artLink = bannerArtLink(banner);
   const actions = resolveHeroActions(banner);

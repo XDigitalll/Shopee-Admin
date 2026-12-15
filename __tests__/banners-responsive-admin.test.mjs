@@ -18,7 +18,8 @@ import {
 
 const adminRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const backendRoot = path.resolve(adminRoot, "../Xdigital/src/main/java/xdigital/shopee");
-const read = (root, relativePath) => fs.readFileSync(path.join(root, relativePath), "utf8");
+// Fins de linha normalizados: com core.autocrlf=true, um checkout em Windows tem CRLF.
+const read = (root, relativePath) => fs.readFileSync(path.join(root, relativePath), "utf8").replace(/\r\n/g, "\n");
 
 const D = "https://cdn.example.com/d.jpg";
 const T = "https://cdn.example.com/t.jpg";
@@ -123,19 +124,23 @@ describe("banner fit and position", () => {
 // ============================================================================
 
 describe("preview frames", () => {
-  it("FULL_ART frames keep exactly the recommended aspect ratio", () => {
-    for (const device of rules.BANNER_DEVICES) {
-      const frame = rules.bannerFrameSize(device, "FULL_ART");
+  it("the hero keeps the same (current store) height in both modes: no jump between slides", () => {
+    assert.deepEqual(rules.bannerFrameSize("desktop"), { width: 1440, height: 525 });
+    assert.deepEqual(rules.bannerFrameSize("tablet"), { width: 834, height: 487 });
+    assert.deepEqual(rules.bannerFrameSize("mobile"), { width: 390, height: 640 });
+  });
+
+  it("desktop and tablet frames match the recommended art ratio (full art without margins)", () => {
+    for (const device of ["desktop", "tablet"]) {
+      const frame = rules.bannerFrameSize(device);
       const recommended = rules.BANNER_RECOMMENDED_SIZES[device];
       assert.ok(Math.abs(frame.width / frame.height - recommended.width / recommended.height) < 0.01, device);
     }
-    assert.deepEqual(rules.bannerFrameSize("mobile", "FULL_ART"), { width: 390, height: 520 });
   });
 
-  it("CONTENT frames follow the current store CSS (min-heights, mobile 640 px)", () => {
-    assert.deepEqual(rules.bannerFrameSize("desktop", "CONTENT"), { width: 1440, height: 525 });
-    assert.deepEqual(rules.bannerFrameSize("tablet", "CONTENT"), { width: 834, height: 487 });
-    assert.deepEqual(rules.bannerFrameSize("mobile", "CONTENT"), { width: 390, height: 640 });
+  it("preview uses the single frame size for both modes", () => {
+    const preview = read(adminRoot, "components/admin/banners/banner-hero-preview.tsx");
+    assert.match(preview, /const frame = bannerFrameSize\(device\);/);
   });
 
   it("media queries match the store breakpoints (767 / 1023 px)", () => {

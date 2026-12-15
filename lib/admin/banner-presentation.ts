@@ -14,7 +14,8 @@
  * Ajuste (imageFit = AUTO):
  *   CONTENT  → cover (fotografia de fundo; os textos são HTML) com o ponto de foco escolhido.
  *   FULL_ART → contain (a arte nunca é cortada; margens preenchidas pela própria arte desfocada).
- *              Com a imagem do próprio dispositivo na proporção recomendada, contain = cover (sem margens).
+ *              Desktop/Tablet com a imagem na proporção recomendada: sem margens nos ecrãs típicos.
+ * Altura do hero: igual nos dois modos (ver bannerFrameSize).
  * COVER / CONTAIN escolhidos pelo administrador aplicam-se a todos os dispositivos.
  */
 
@@ -92,9 +93,14 @@ export const BANNER_RATIO_TOLERANCE = 0.12;
 
 /**
  * Ecrã representativo de cada dispositivo, usado na pré-visualização do painel.
- * As alturas seguem o CSS do hero na loja:
- *   CONTENT  desktop/tablet: max(largura × proporção recomendada, min-height clamp) ; mobile: clamp(500px, 100svh − 56px, 640px)
- *   FULL_ART todas: largura × proporção recomendada (sem min-height, para a arte nunca ser esticada nem cortada).
+ *
+ * Altura ESTÁVEL (decisão E3): o hero é uma só secção para todos os slides, por isso tem a mesma altura em
+ * CONTENT e FULL_ART — as alturas que a loja sempre usou — e a página não salta ao trocar de slide.
+ * A arte completa é mostrada inteira dentro dessa área (contain); onde a proporção não coincide
+ * (ex.: Mobile 3:4 numa área 390 × 640) a margem é preenchida pela própria arte desfocada.
+ * Alturas (CSS .hero-banner-section na loja):
+ *   desktop/tablet: max(largura × proporção recomendada, min-height clamp)
+ *   mobile:         clamp(500px, 100svh − 56px, 640px)
  */
 export const BANNER_PREVIEW_VIEWPORTS: Record<BannerDevice, { width: number; height: number }> = {
   desktop: { width: 1440, height: 900 },
@@ -104,13 +110,10 @@ export const BANNER_PREVIEW_VIEWPORTS: Record<BannerDevice, { width: number; hei
 
 const clamp = (min: number, value: number, max: number) => Math.min(max, Math.max(min, value));
 
-export function bannerFrameSize(device: BannerDevice, mode: BannerDisplayMode): { width: number; height: number } {
+export function bannerFrameSize(device: BannerDevice): { width: number; height: number } {
   const viewport = BANNER_PREVIEW_VIEWPORTS[device];
   const recommended = BANNER_RECOMMENDED_SIZES[device];
   const ratioHeight = (viewport.width * recommended.height) / recommended.width;
-  if (mode === "FULL_ART") {
-    return { width: viewport.width, height: Math.round(ratioHeight) };
-  }
   if (device === "mobile") {
     const headerHeight = 56;
     return { width: viewport.width, height: Math.round(clamp(500, viewport.height - headerHeight, 640)) };
