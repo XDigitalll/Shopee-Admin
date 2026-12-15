@@ -265,7 +265,8 @@ export type DeliveryDriver = {
   email: string;
   phone: string | null;
   avatarUrl: string | null;
-  availability: DeliveryDriverAvailability;
+  /** null quando o backend nao informa (o DriverDTO actual nao tem este campo). */
+  availability: DeliveryDriverAvailability | null;
   deliveriesToday: number;
   deliveriesTotal: number;
   successRate: number;

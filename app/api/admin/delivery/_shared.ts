@@ -135,6 +135,8 @@ function readNumber(value: unknown, fallback = 0) {
 }
 
 function readNullableNumber(value: unknown) {
+  // Number(null) e Number("") dao 0: uma taxa ainda nao definida aparecia como "0,00 MZN".
+  if (value == null || value === "") return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
 }
@@ -204,12 +206,13 @@ function readItems(raw: BackendOrder): DeliveryOrderItem[] {
   }));
 }
 
-function toAvailability(value: string | null | undefined): DeliveryDriverAvailability {
+function toAvailability(value: string | null | undefined): DeliveryDriverAvailability | null {
   const normalized = String(value ?? "").toUpperCase();
-  if (normalized === "ON_DELIVERY" || normalized === "OFFLINE") {
+  if (normalized === "AVAILABLE" || normalized === "ON_DELIVERY" || normalized === "OFFLINE") {
     return normalized;
   }
-  return "AVAILABLE";
+  // Sem informacao: nao inventar "Disponivel".
+  return null;
 }
 
 function mapPendingOrder(raw: BackendOrder): DeliveryPendingOrder {
@@ -320,7 +323,8 @@ function mapHistoryOrder(raw: BackendOrder): DeliveryHistoryItem {
     deliveredAt,
     durationMinutes,
     sourceStore: readString(raw.sourceStore) || "Shopee X Digital",
-    status: issueType ? "PROBLEM" : "DELIVERED",
+    // Entregue depois de uma tentativa falhada continua "Entregue"; o motivo antigo fica em issueType.
+    status: readString(raw.status) === "DELIVERED" || !issueType ? "DELIVERED" : "PROBLEM",
     issueType,
   };
 }
@@ -360,6 +364,17 @@ function mapDriver(raw: BackendDriver): DeliveryDriver {
     deliveriesTotal: readNumber(raw.deliveriesTotal, 0),
     successRate: readNumber(raw.successRate, 0),
   };
+}
+
+// O "plano B" (ler /admin/orders) so serve quando o endpoint de entregas NAO EXISTE no backend.
+// Com qualquer outro erro (500, 403, ...) devolvemos o erro: antes a fila aparecia VAZIA
+// ("Sem pedidos no escritorio") quando o servidor estava com problemas.
+const MISSING_ENDPOINT_STATUSES = new Set([404, 405, 501]);
+
+async function backendFailure(response: Response, fallback: string) {
+  const payload = await parseBackendJson<{ message?: string; error?: string } | null>(response);
+  const message = (payload?.message || "").trim() || fallback;
+  return { error: jsonError(message, response.status) };
 }
 
 async function fetchOrdersFallback(request: NextRequest) {
@@ -421,6 +436,9 @@ export async function fetchDeliveryStats(request: NextRequest): Promise<Delivery
       successRate: readNumber(payload.successRate, 0),
     };
   }
+  if (!MISSING_ENDPOINT_STATUSES.has(response.status)) {
+    return backendFailure(response, "Nao foi possivel carregar os numeros das entregas.");
+  }
 
   const orders = await fetchOrdersFallback(request);
   const deliveredToday = orders.filter((order) => {
@@ -448,6 +466,9 @@ export async function fetchPendingDeliveryOrders(request: NextRequest): Promise<
       .filter((order) => PENDING_DELIVERY_STATUSES.has(readString(order.status)))
       .map(mapPendingOrder);
   }
+  if (!MISSING_ENDPOINT_STATUSES.has(response.status)) {
+    return backendFailure(response, "Nao foi possivel carregar os pedidos no escritorio.");
+  }
 
   const orders = await fetchOrdersFallback(request);
   return orders
@@ -466,6 +487,9 @@ export async function fetchActiveDeliveryOrders(request: NextRequest): Promise<D
       .filter((order) => ACTIVE_DELIVERY_STATUSES.has(readString(order.status)))
       .map(mapActiveOrder);
   }
+  if (!MISSING_ENDPOINT_STATUSES.has(response.status)) {
+    return backendFailure(response, "Nao foi possivel carregar as entregas activas.");
+  }
 
   const orders = await fetchOrdersFallback(request);
   return orders
@@ -481,79 +505,79 @@ function mergeActiveOrders(primary: DeliveryActiveOrder[], extra: DeliveryActive
   return Array.from(byId.values());
 }
 
-export async function fetchDeliveryHistory(request: NextRequest): Promise<DeliveryHistoryResponse | { error: ReturnType<typeof jsonError> }> {
+type HistoryFilters = {
+  driverName: string;
+  status: string;
+  sourceStore: string;
+  period: string;
+  page: number;
+  size: number;
+};
+
+function readHistoryFilters(request: NextRequest): HistoryFilters {
   const { searchParams } = new URL(request.url);
-  const driverId = searchParams.get("driverId") ?? "";
-  const status = searchParams.get("status") ?? "";
-  const page = Number(searchParams.get("page") ?? "0");
-  const size = Number(searchParams.get("size") ?? "10");
-  const sourceStore = searchParams.get("sourceStore") ?? "";
-  const period = searchParams.get("period") ?? "";
-  const query = new URLSearchParams({ driverId, status, page: String(page), size: String(size), sourceStore, period });
-  const response = await fetchBackend(request, `/admin/delivery/history?${query.toString()}`);
+  const page = Math.max(0, Math.floor(Number(searchParams.get("page") ?? "0")) || 0);
+  const size = Math.min(100, Math.max(1, Math.floor(Number(searchParams.get("size") ?? "10")) || 10));
+  return {
+    driverName: (searchParams.get("driverName") ?? "").trim(),
+    status: (searchParams.get("status") ?? "").trim(),
+    sourceStore: (searchParams.get("sourceStore") ?? "").trim(),
+    period: (searchParams.get("period") ?? "").trim(),
+    page,
+    size,
+  };
+}
+
+// O backend (GET /admin/delivery/history) devolve a lista completa de DeliveryHistoryItemDTO,
+// sem filtros nem paginacao. Os filtros e a paginacao sao aplicados aqui, depois de converter
+// cada registo para o formato do ecra (numero, cliente, duracao, PROBLEM/DELIVERED).
+function paginateHistory(items: DeliveryHistoryItem[], filters: HistoryFilters): DeliveryHistoryResponse {
+  const store = filters.sourceStore.toLowerCase();
+  const filtered = items.filter((item) => {
+    if (filters.status && item.status !== filters.status) return false;
+    if (filters.driverName && item.driverName !== filters.driverName) return false;
+    if (store && !item.sourceStore.toLowerCase().includes(store)) return false;
+    if (filters.period) {
+      const date = item.deliveredAt ?? item.leftOfficeAt;
+      if (!date || date.slice(0, 10) !== filters.period) return false;
+    }
+    return true;
+  });
+  const totalPages = Math.max(1, Math.ceil(filtered.length / filters.size));
+  const page = Math.min(filters.page, totalPages - 1);
+  const start = page * filters.size;
+  return {
+    content: filtered.slice(start, start + filters.size),
+    page,
+    size: filters.size,
+    totalElements: filtered.length,
+    totalPages,
+  };
+}
+
+export async function fetchDeliveryHistory(request: NextRequest): Promise<DeliveryHistoryResponse | { error: ReturnType<typeof jsonError> }> {
+  const filters = readHistoryFilters(request);
+  const response = await fetchBackend(request, "/admin/delivery/history");
   await relayAuthFailure(response);
 
   if (response.ok) {
-    const payload = (await parseBackendJson<DeliveryHistoryResponse | DeliveryHistoryItem[]>(response)) ?? {
-      content: [],
-      page,
-      size,
-      totalElements: 0,
-      totalPages: 1,
-    };
-    if (Array.isArray(payload)) {
-      const content = payload.filter(isUsableHistoryItem);
-      return {
-        content,
-        page,
-        size,
-        totalElements: content.length,
-        totalPages: Math.max(1, Math.ceil(content.length / Math.max(size, 1))),
-      };
-    }
-
-    const content = Array.isArray(payload.content) ? payload.content.filter(isUsableHistoryItem) : [];
-    return {
-      content,
-      page: readNumber(payload.page, page),
-      size: readNumber(payload.size, size),
-      totalElements: readNumber(payload.totalElements, content.length),
-      totalPages: Math.max(1, readNumber(payload.totalPages, 1)),
-    };
+    const payload = await parseBackendJson<BackendPage<BackendOrder> | BackendOrder[]>(response);
+    const list = Array.isArray(payload) ? payload : payload?.content ?? [];
+    const items = list
+      .filter(isRealDeliveryHistoryRecord)
+      .map(mapHistoryOrder)
+      .filter(isUsableHistoryItem);
+    return paginateHistory(items, filters);
+  }
+  if (!MISSING_ENDPOINT_STATUSES.has(response.status)) {
+    return backendFailure(response, "Nao foi possivel carregar o historico de entregas.");
   }
 
-  let items = (await fetchOrdersFallback(request))
-    .filter((order) => {
-      return isRealDeliveryHistoryRecord(order);
-    })
-    .map(mapHistoryOrder);
-
-  if (driverId) {
-    // In fallback mode the backend is unavailable; skip driver filter
-    void driverId;
-  }
-  if (status) {
-    items = items.filter((item) => item.status === status);
-  }
-  if (sourceStore) {
-    items = items.filter((item) => item.sourceStore === sourceStore);
-  }
-  if (period) {
-    items = items.filter((item) => {
-      const date = item.deliveredAt ?? item.leftOfficeAt;
-      return date ? date.slice(0, 10) === period : false;
-    });
-  }
-
-  const start = page * size;
-  const sliced = items.slice(start, start + size);
-  return {
-    content: sliced,
-    page,
-    size,
-    totalElements: items.length,
-    totalPages: Math.max(1, Math.ceil(items.length / size)),
-  };
+  const items = (await fetchOrdersFallback(request))
+    .filter(isRealDeliveryHistoryRecord)
+    .map(mapHistoryOrder)
+    .filter(isUsableHistoryItem);
+  return paginateHistory(items, filters);
 }
 
 export async function fetchDeliveryDrivers(request: NextRequest): Promise<DeliveryDriver[] | { error: ReturnType<typeof jsonError> }> {
@@ -564,6 +588,9 @@ export async function fetchDeliveryDrivers(request: NextRequest): Promise<Delive
     const payload = await parseBackendJson<BackendPage<BackendDriver> | BackendDriver[]>(response);
     const list = Array.isArray(payload) ? payload : payload?.content ?? [];
     return list.map(mapDriver);
+  }
+  if (!MISSING_ENDPOINT_STATUSES.has(response.status)) {
+    return backendFailure(response, "Nao foi possivel carregar os estafetas.");
   }
 
   return fetchDriversFallback(request);
