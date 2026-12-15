@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState, useTransition } from "react"
 import { usePathname, useRouter } from "next/navigation";
 
 import { AttentionDot } from "@/components/admin/attention-dot";
+import { CourierCashReminder } from "@/components/admin/courier-cash-reminder";
 import { WhatsAppLink, WhatsAppPhone } from "@/components/admin/whatsapp-link";
 import {
   AdminBanner,
@@ -38,6 +39,7 @@ const DELIVERY_TABS = [
   { href: "/admin/delivery/pending", label: "No escritorio" },
   { href: "/admin/delivery/active", label: "Em entrega" },
   { href: "/admin/delivery/history", label: "Historico" },
+  { href: "/admin/delivery/cash", label: "Dinheiro em mao" },
 ];
 
 const ISSUE_OPTIONS = [
@@ -304,7 +306,7 @@ function exportCsv(filename: string, rows: string[][]) {
   URL.revokeObjectURL(url);
 }
 
-function DeliveryPageFrame({
+export function DeliveryPageFrame({
   eyebrow,
   title,
   description,
@@ -320,7 +322,7 @@ function DeliveryPageFrame({
   const pathname = usePathname();
   const { effectiveRole, profile } = useAdminAuth();
   const deliveryTabs = effectiveRole === "DELIVERY_DRIVER"
-    ? DELIVERY_TABS.filter((tab) => tab.href === "/admin/delivery/pending" || tab.href === "/admin/delivery/active" || tab.href === "/admin/delivery/history")
+    ? DELIVERY_TABS.filter((tab) => tab.href !== "/admin/delivery")
     : DELIVERY_TABS;
   const canManageDrivers = canManageDelivery(profile);
 
@@ -1753,6 +1755,8 @@ export function DeliveryActiveView() {
     >
       <AdminFeedbackDock feedback={feedback} onClose={() => setFeedback(null)} />
 
+      <CourierCashReminder />
+
       {loadError && visibleOrders.length === 0 ? (
         <AdminStateCard
           tone="error"
@@ -2095,7 +2099,7 @@ export function DeliveryActiveView() {
                   <div className="rounded-[18px] border border-[#FCD34D] bg-[#FFFBEB] p-4">
                     <p className="text-sm font-black text-[#92400E]">Excepcao: cliente paga em dinheiro vivo</p>
                     <p className="mt-1 text-xs text-[#92400E]">
-                      O dinheiro fica contigo e tens de o transferir para o numero da empresa. As Financas confirmam a recepcao.
+                      O dinheiro fica contigo e tens de o transferir para o numero da empresa em &quot;Dinheiro em mao&quot;. As Financas confirmam a recepcao.
                     </p>
                     <textarea
                       value={collectionModal.cashReason}
@@ -2105,6 +2109,8 @@ export function DeliveryActiveView() {
                         )
                       }
                       className="admin-input mt-3 min-h-[72px] w-full"
+                      maxLength={300}
+                      aria-label="Motivo do dinheiro vivo"
                       placeholder="Motivo (ex.: cliente sem saldo, sem rede)"
                     />
                     <label className="mt-3 flex items-start gap-3 text-sm font-semibold text-[var(--color-text-primary)]">
