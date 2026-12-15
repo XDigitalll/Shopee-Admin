@@ -8,9 +8,14 @@ export const CATALOG_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
 export const LAST_PUBLISHED_IMAGE_MESSAGE =
   "Um produto publicado precisa de pelo menos uma fotografia. Adiciona outra antes de remover esta, ou guarda o produto como rascunho.";
 
-/** Ordem em que o cliente vê as fotografias (a mesma do backend). */
+/**
+ * Ordem em que o cliente vê as fotografias (a mesma do backend), sem repetidas.
+ * Uma versão antiga do backend devolvia cada fotografia uma vez por especificação do produto.
+ */
 export function orderedImages(images?: CatalogImage[] | null): CatalogImage[] {
-  return [...(images || [])].sort((a, b) => a.displayOrder - b.displayOrder || a.id - b.id);
+  const unique = new Map<number, CatalogImage>();
+  for (const image of images || []) if (!unique.has(image.id)) unique.set(image.id, image);
+  return [...unique.values()].sort((a, b) => a.displayOrder - b.displayOrder || a.id - b.id);
 }
 
 /** Fotografia de capa: a marcada como principal; sem marca, a primeira. */

@@ -1946,7 +1946,7 @@ export function CatalogProductEditor({ productId, duplicateId }: { productId?: n
     );
   }
 
-  const photoCount = (form.existingImages?.length || 0) + imageDrafts.length;
+  const photoCount = orderedImages(form.existingImages).length + imageDrafts.length;
   const cover = form.existingImages?.length ? productCoverUrl({ images: form.existingImages }) : imageDrafts[0]?.previewUrl || "";
   const pricing = calculateCatalogPricing(form, quoteOptions);
   const statusLabel = !form.id ? "Novo" : form.savedActive ? "Publicado" : "Rascunho";
