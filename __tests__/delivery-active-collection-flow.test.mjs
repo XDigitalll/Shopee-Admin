@@ -136,7 +136,8 @@ describe("delivery active collection flow", () => {
     );
 
     assert.match(paySuiteHandler, /CLIENT_APP_URL/);
-    assert.match(paySuiteHandler, /mode=paysuite/);
+    // mode=paysuite com a PaySuite ligada; mode=manual (comprovativo) com ela desligada.
+    assert.match(paySuiteHandler, /mode=\$\{CLIENT_PAYMENT_MODE\}/);
     assert.match(paySuiteHandler, /purpose=delivery/);
     assert.doesNotMatch(paySuiteHandler, /window\.location\.origin/);
     assert.doesNotMatch(paySuiteHandler, /delivery=1/);
@@ -252,7 +253,7 @@ describe("delivery active collection flow", () => {
     assert.ok(cobrarIdx > paySuiteIdx, "'Cobrar cliente' must be in else branch, after activeCodPaySuite check");
   });
 
-  it("Reenviar link uses CLIENT_APP_URL with mode=paysuite and purpose=delivery", () => {
+  it("Reenviar link uses CLIENT_APP_URL with the client payment mode and purpose=delivery", () => {
     const deliveryModule = read("components/admin/delivery-module.tsx");
     const reenviarBlock = deliveryModule.slice(
       deliveryModule.indexOf("Reenviar link"),
@@ -265,7 +266,7 @@ describe("delivery active collection flow", () => {
     );
 
     assert.match(linkBlock, /CLIENT_APP_URL/);
-    assert.match(linkBlock, /mode=paysuite/);
+    assert.match(linkBlock, /mode=\$\{CLIENT_PAYMENT_MODE\}/);
     assert.match(linkBlock, /purpose=delivery/);
     void reenviarBlock;
   });

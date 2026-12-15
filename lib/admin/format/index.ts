@@ -91,7 +91,7 @@ export function humanizePaymentMethod(method: string | null | undefined) {
     MPESA: "M-Pesa",
     EMOLA: "e-Mola",
     BANK_TRANSFER: "Transferencia bancaria",
-    PAYSUITE: "Pagar agora",
+    PAYSUITE: "Pagamento online (PaySuite)",
     MANUAL_TRANSFER: "Transferencia manual",
     VISA_MANUAL: "Visa / cartao manual",
     CASH_ON_DELIVERY: "Pagar na entrega",

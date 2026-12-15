@@ -14,6 +14,7 @@ import { adminApiFetch } from "@/lib/admin/api-client";
 import { formatMoney, humanizeOrderStatus, humanizePaymentMethod } from "@/lib/admin/format";
 import { getAvailableOrderActions, getOrderActionHint, getPrimaryOrderAction, type AdminOrderAction } from "@/lib/admin/order-actions";
 import { canPerform } from "@/lib/admin/permissions";
+import { PAYSUITE_ENABLED } from "@/lib/admin/payment-config";
 import { buildOrderWhatsAppMessage } from "@/lib/admin/whatsapp";
 import type {
   ExternalOrderDetail,
@@ -207,7 +208,9 @@ function buildPrimaryAction(detail: ExternalOrderDetail, isSuperAdmin: boolean):
   }
   if (status === "PENDING_PAYMENT") {
     return isSuperAdmin
-      ? { label: "Ver transação PaySuite", href: `/admin/finance/paysuite` }
+      ? (PAYSUITE_ENABLED
+        ? { label: "Ver transação PaySuite", href: `/admin/finance/paysuite` }
+        : { label: "Ver pagamento", href: `/admin/payments?orderId=${detail.id}` })
       : { label: "Enviar para equipa de pagamentos", action: "handoff", targetQueue: "PAYMENTS" };
   }
 
@@ -266,7 +269,9 @@ function buildQuickActions(detail: ExternalOrderDetail, isSuperAdmin: boolean) {
   }
   if (status === "PENDING_PAYMENT") {
     actions.push(isSuperAdmin
-      ? { label: "Ver transação PaySuite", href: `/admin/finance/paysuite` }
+      ? (PAYSUITE_ENABLED
+        ? { label: "Ver transação PaySuite", href: `/admin/finance/paysuite` }
+        : { label: "Ver pagamento", href: `/admin/payments?orderId=${detail.id}` })
       : { label: "Enviar para equipa de pagamentos", action: "handoff", targetQueue: "PAYMENTS" });
   }
 
