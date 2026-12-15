@@ -106,6 +106,22 @@ function isInternalDeliveryOrder(order: OrderLike) {
   return order.type === "INTERNAL" && order.deliveryMethod !== "STORE_PICKUP";
 }
 
+function isExternalPickupOrder(order: OrderLike) {
+  return order.type === "EXTERNAL" && order.deliveryMethod === "STORE_PICKUP";
+}
+
+// Fases que pertencem ao modulo de Entregas (taxa, estafeta, saida, cobranca, conclusao).
+// O backend (OrderStateService) so deixa o fluxo de pedidos chegar ate READY_FOR_DELIVERY.
+const DELIVERY_STAGE_STATUSES = new Set(["READY_FOR_DELIVERY", "DELIVERY_FAILED", "OUT_FOR_DELIVERY", "AWAITING_DELIVERY_PAYMENT"]);
+
+function canOpenDeliveryModule(subject: OrderActionSubject) {
+  return canPerform(subject, ["DELIVERY_DRIVER", "DELIVERY_MANAGER", "ADMIN", "SUPER_ADMIN"]);
+}
+
+function deliveryModuleLink(): AdminOrderAction {
+  return { key: "open-delivery", label: "Abrir em Entregas", href: "/admin/delivery" };
+}
+
 function paymentQueueForOrder(status: string) {
   if (status === "PAYMENT_UNDER_REVIEW") return "UNDER_REVIEW";
   if (status === "PAYMENT_REJECTED") return "REJECTED";
@@ -166,6 +182,25 @@ export function getAvailableOrderActions(
     return addCancelAction(actions, order, currentUser, detailSurface);
   }
 
+  // Levantamento na loja de um pedido por link: nao passa pelo delivery, fecha-se aqui.
+  if (isExternalPickupOrder(order) && ["ARRIVED", "READY_FOR_DELIVERY"].includes(status)) {
+    if (status === "ARRIVED" && canManageOrders(currentUser)) {
+      actions.push({ key: "external-ready-pickup", label: "Marcar pronto para levantamento", action: "mark-status", targetStatus: "READY_FOR_DELIVERY" });
+    }
+    if (status === "READY_FOR_DELIVERY" && canCompleteDelivery(currentUser)) {
+      actions.push({ key: "external-confirm-pickup", label: "Confirmar levantamento", action: "mark-status", targetStatus: "DELIVERED" });
+    }
+    return addCancelAction(actions, order, currentUser, detailSurface);
+  }
+
+  // Em "Encomendas", depois de "Pronto para entrega" o pedido e da equipa de Entregas: so um atalho para la.
+  if (options.mode !== "delivery" && DELIVERY_STAGE_STATUSES.has(status)) {
+    if (canOpenDeliveryModule(currentUser)) {
+      actions.push(deliveryModuleLink());
+    }
+    return addCancelAction(actions, order, currentUser, detailSurface);
+  }
+
   if (options.mode !== "delivery") {
     if ((status === "UNDER_REVIEW" || (order.type === "EXTERNAL" && status === "CREATED")) && canManageOrders(currentUser)) {
       actions.push({ key: "quote", label: "Analisar e cotar", href: `/admin/orders/${order.id}/quote` });
@@ -222,11 +257,13 @@ export function getAvailableOrderActions(
     if (status === "ARRIVED" && canManageOrders(currentUser)) {
       actions.push({ key: "external-ready-delivery", label: "Marcar pronto para entrega", action: "mark-status", targetStatus: "READY_FOR_DELIVERY" });
     }
+    // Daqui em diante (so no modo Entregas): sair usa o mesmo endpoint dos internos, que exige taxa e estafeta;
+    // a conclusao e a cobranca fazem-se no modulo de Entregas.
     if (status === "READY_FOR_DELIVERY" && canManageDelivery(currentUser)) {
-      actions.push({ key: "send-external-delivery", label: "Mandar para entrega", action: "mark-status", targetStatus: "OUT_FOR_DELIVERY" });
+      actions.push({ key: "send-external-delivery", label: "Sair para entrega", action: "start-delivery" });
     }
-    if (status === "OUT_FOR_DELIVERY" && canCompleteDelivery(currentUser)) {
-      actions.push({ key: "deliver-external", label: "Confirmar entrega", action: "mark-status", targetStatus: "DELIVERED" });
+    if (["OUT_FOR_DELIVERY", "AWAITING_DELIVERY_PAYMENT", "DELIVERY_FAILED"].includes(status) && canOpenDeliveryModule(currentUser)) {
+      actions.push(deliveryModuleLink());
     }
   }
 
@@ -246,6 +283,9 @@ export function getOrderActionHint(order: OrderLike | null | undefined) {
   const status = getStatus(order);
   if (status === "ARRIVED" && order.deliveryMethod !== "STORE_PICKUP") {
     return "Este pedido ainda precisa ser marcado como pronto para entrega.";
+  }
+  if (DELIVERY_STAGE_STATUSES.has(status) && order.deliveryMethod !== "STORE_PICKUP") {
+    return "Este pedido esta com a equipa de Entregas: taxa, estafeta, saida, cobranca e confirmacao fazem-se em Entregas.";
   }
   return null;
 }
