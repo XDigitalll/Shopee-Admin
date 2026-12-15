@@ -76,6 +76,23 @@ type DeliveryCollectionModalState = {
   transferPayerName: string;
   transferPayerBank: string;
   paymentUrl: string | null;
+  cashExceptionOpen: boolean;
+  cashReason: string;
+};
+
+// Conta da empresa para onde o cliente transfere na porta (fluxo normal da cobranca).
+type DeliveryPayToAccount = {
+  method: string;
+  accountNumber: string;
+  accountHolder: string | null;
+  bankName: string | null;
+  instructions: string | null;
+};
+
+const PAY_TO_METHOD_LABELS: Record<string, string> = {
+  MPESA: "M-Pesa",
+  EMOLA: "e-Mola",
+  BANK_TRANSFER: "Banco",
 };
 
 type DeliveryCollectionResponse = {
@@ -1357,6 +1374,7 @@ export function DeliveryActiveView() {
   } | null>(null);
   const [confirmOrder, setConfirmOrder] = useState<DeliveryActiveOrder | null>(null);
   const [collectionModal, setCollectionModal] = useState<DeliveryCollectionModalState | null>(null);
+  const [payToAccounts, setPayToAccounts] = useState<DeliveryPayToAccount[] | null>(null);
   const [markNotCollectedModal, setMarkNotCollectedModal] = useState<{ order: DeliveryActiveOrder; reason: string } | null>(null);
   const [isPending, startTransition] = useTransition();
 
@@ -1532,6 +1550,22 @@ export function DeliveryActiveView() {
     }
   }
 
+  const collectionModalOpen = Boolean(collectionModal);
+  useEffect(() => {
+    if (!collectionModalOpen || payToAccounts !== null) return;
+    let active = true;
+    adminApiFetch<DeliveryPayToAccount[]>("/api/admin/delivery/pay-to-accounts")
+      .then((accounts) => {
+        if (active) setPayToAccounts(Array.isArray(accounts) ? accounts : []);
+      })
+      .catch(() => {
+        if (active) setPayToAccounts([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [collectionModalOpen, payToAccounts]);
+
   async function sendPaySuiteDeliveryCharge(order: DeliveryActiveOrder) {
     if (collectionModal?.order.id !== order.id) {
       setFeedback({ tone: "error", message: "Estado do modal incoerente. Fecha e abre de novo." });
@@ -1649,6 +1683,12 @@ export function DeliveryActiveView() {
       setFeedback({ tone: "error", message: "Confirmo que recebi o dinheiro em maos deve estar assinalado." });
       return;
     }
+    // Dinheiro vivo e excepcao: o normal e o cliente transferir para o numero da empresa.
+    const cashReason = collectionModal.cashReason.trim();
+    if (cashReason.length < 3) {
+      setFeedback({ tone: "error", message: "Indica o motivo para receber em dinheiro vivo em vez de transferencia." });
+      return;
+    }
     if (isDeliveryPaymentResolved(order)) {
       setFeedback({ tone: "error", message: "Este pagamento ja foi confirmado. Nao e possivel confirmar novamente." });
       return;
@@ -1672,6 +1712,7 @@ export function DeliveryActiveView() {
           method: "CASH",
           amountCollected,
           amount: amountCollected,
+          cashReason,
         }),
       });
       setOrders(prev => prev.map(o =>
@@ -1687,7 +1728,7 @@ export function DeliveryActiveView() {
           method: "POST",
           body: JSON.stringify({ deliveryNote: "Dinheiro recebido em maos. Entrega concluida." }),
         });
-        setFeedback({ tone: "success", message: `Entrega ${order.number} concluida. Dinheiro recebido em maos.` });
+        setFeedback({ tone: "success", message: `Entrega ${order.number} concluida. Dinheiro em maos: transfere-o para o numero da empresa.` });
       } catch {
         setFeedback({ tone: "success", message: `Dinheiro recebido para ${order.number}. Ja podes confirmar a entrega.` });
       }
@@ -1838,6 +1879,8 @@ export function DeliveryActiveView() {
                             transferPayerName: "",
                             transferPayerBank: "",
                             paymentUrl: null,
+                            cashExceptionOpen: false,
+                            cashReason: "",
                           })}
                           disabled={busyId === order.id}
                           className="admin-button-danger justify-center disabled:cursor-not-allowed disabled:opacity-50"
@@ -1938,36 +1981,37 @@ export function DeliveryActiveView() {
                 </div>
               </div>
               <div className="mt-5 grid gap-3">
-                <button
-                  type="button"
-                  onClick={() => void sendPaySuiteDeliveryCharge(collectionModal.order)}
-                  disabled={
-                    busyId === collectionModal.order.id
-                    || resolveDeliveryChargeAmount(collectionModal.order) <= 0
-                    || isDeliveryPaymentResolved(collectionModal.order)
-                    || hasActiveCodPaySuiteCharge(collectionModal.order)
-                  }
-                  className="admin-button-danger justify-center disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {PAYSUITE_ENABLED ? "Enviar link PaySuite ao cliente" : "Pedir ao cliente: transferencia + comprovativo"}
-                </button>
-                {collectionModal.paymentUrl ? (
-                  <div className="rounded-[18px] border border-[#BFDBFE] bg-[#EFF6FF] p-3 text-sm text-[#1D4ED8]">
-                    <p className="font-semibold">Link de pagamento gerado e copiado.</p>
-                    <p className="mt-1 text-xs" style={{ color: "#3B82F6" }}>{PAYSUITE_ENABLED ? "Envia este link ao cliente para ele escolher o método de pagamento." : "Envia este link ao cliente: ele vê os dados para M-Pesa, e-Mola ou banco e envia o comprovativo."}</p>
-                    <p className="mt-1 break-all text-xs">{collectionModal.paymentUrl}</p>
-                    <a
-                      href={collectionModal.paymentUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="mt-2 inline-flex text-xs font-black underline"
-                    >
-                      Abrir página de pagamento
-                    </a>
+                {/* 1. Normal: o cliente transfere para o numero da empresa e o estafeta regista a referencia. */}
+                <div className="rounded-[18px] border-2 border-[var(--color-danger)] bg-[var(--color-background-secondary)] p-4">
+                  <p className="text-sm font-black text-[var(--color-text-primary)]">Cliente transfere para o numero da empresa</p>
+                  <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
+                    Forma normal de cobrar. O dinheiro entra directamente na conta da empresa.
+                  </p>
+                  <div className="mt-3 grid gap-2">
+                    {payToAccounts === null ? (
+                      <p className="text-xs text-[var(--color-text-tertiary)]">A carregar o numero da empresa...</p>
+                    ) : payToAccounts.length === 0 ? (
+                      <p className="rounded-xl bg-[#FEF3C7] px-3 py-2 text-xs text-[#92400E]">
+                        Nenhuma conta da empresa configurada. Pede as Financas para configurar em Financas &gt; Definicoes de pagamento.
+                      </p>
+                    ) : (
+                      payToAccounts.map((account) => (
+                        <div
+                          key={`${account.method}-${account.accountNumber}`}
+                          className="rounded-xl border border-[var(--color-border)] bg-[var(--color-background-tertiary)] px-3 py-2 text-sm"
+                        >
+                          <p className="font-black text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
+                            {PAY_TO_METHOD_LABELS[account.method] ?? account.method}
+                            {account.bankName ? ` · ${account.bankName}` : ""}: {account.accountNumber}
+                          </p>
+                          {account.accountHolder ? (
+                            <p className="text-xs text-[var(--color-text-secondary)]">Titular: {account.accountHolder}</p>
+                          ) : null}
+                        </div>
+                      ))
+                    )}
                   </div>
-                ) : null}
-                <div className="rounded-[18px] border border-[var(--color-border)] bg-[var(--color-background-secondary)] p-4">
-                  <div className="grid gap-3">
+                  <div className="mt-3 grid gap-3">
                     <input
                       value={collectionModal.transferReference}
                       onChange={(event) =>
@@ -1996,53 +2040,112 @@ export function DeliveryActiveView() {
                         )
                       }
                       className="admin-input w-full"
-                      placeholder="Banco"
+                      placeholder="Banco / carteira (M-Pesa, e-Mola...)"
                     />
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => void registerManualTransfer(collectionModal.order)}
+                    disabled={
+                      busyId === collectionModal.order.id
+                      || !collectionModal.transferReference.trim()
+                      || resolveDeliveryChargeAmount(collectionModal.order) <= 0
+                      || isDeliveryPaymentResolved(collectionModal.order)
+                      || hasActiveCodPaySuiteCharge(collectionModal.order)
+                    }
+                    className="admin-button-danger mt-3 w-full justify-center disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Registar transferencia
+                  </button>
                 </div>
+
+                {/* 2. Alternativa: o cliente paga depois pela pagina de pagamento. */}
                 <button
                   type="button"
-                  onClick={() => void registerManualTransfer(collectionModal.order)}
+                  onClick={() => void sendPaySuiteDeliveryCharge(collectionModal.order)}
                   disabled={
                     busyId === collectionModal.order.id
-                    || !collectionModal.transferReference.trim()
                     || resolveDeliveryChargeAmount(collectionModal.order) <= 0
                     || isDeliveryPaymentResolved(collectionModal.order)
                     || hasActiveCodPaySuiteCharge(collectionModal.order)
                   }
                   className="admin-button-muted justify-center disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  Registar transferencia
+                  {PAYSUITE_ENABLED ? "Enviar link PaySuite ao cliente" : "Pedir ao cliente: transferencia + comprovativo"}
                 </button>
-                <div className="rounded-[18px] border border-[var(--color-border)] bg-[var(--color-background-secondary)] p-4">
-                  <label className="flex items-start gap-3 text-sm font-semibold text-[var(--color-text-primary)]">
-                    <input
-                      type="checkbox"
-                      checked={collectionModal.cashConfirmed}
+                {collectionModal.paymentUrl ? (
+                  <div className="rounded-[18px] border border-[#BFDBFE] bg-[#EFF6FF] p-3 text-sm text-[#1D4ED8]">
+                    <p className="font-semibold">Link de pagamento gerado e copiado.</p>
+                    <p className="mt-1 text-xs" style={{ color: "#3B82F6" }}>{PAYSUITE_ENABLED ? "Envia este link ao cliente para ele escolher o método de pagamento." : "Envia este link ao cliente: ele vê os dados para M-Pesa, e-Mola ou banco e envia o comprovativo."}</p>
+                    <p className="mt-1 break-all text-xs">{collectionModal.paymentUrl}</p>
+                    <a
+                      href={collectionModal.paymentUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="mt-2 inline-flex text-xs font-black underline"
+                    >
+                      Abrir página de pagamento
+                    </a>
+                  </div>
+                ) : null}
+
+                {/* 3. Excepcao: dinheiro vivo, com motivo. O estafeta transfere depois para a empresa. */}
+                {collectionModal.cashExceptionOpen ? (
+                  <div className="rounded-[18px] border border-[#FCD34D] bg-[#FFFBEB] p-4">
+                    <p className="text-sm font-black text-[#92400E]">Excepcao: cliente paga em dinheiro vivo</p>
+                    <p className="mt-1 text-xs text-[#92400E]">
+                      O dinheiro fica contigo e tens de o transferir para o numero da empresa. As Financas confirmam a recepcao.
+                    </p>
+                    <textarea
+                      value={collectionModal.cashReason}
                       onChange={(event) =>
                         setCollectionModal((current) =>
-                          current ? { ...current, cashConfirmed: event.target.checked } : current,
+                          current ? { ...current, cashReason: event.target.value } : current,
                         )
                       }
-                      className="mt-1 h-4 w-4"
+                      className="admin-input mt-3 min-h-[72px] w-full"
+                      placeholder="Motivo (ex.: cliente sem saldo, sem rede)"
                     />
-                    <span>Confirmo que recebi o dinheiro em maos</span>
-                  </label>
+                    <label className="mt-3 flex items-start gap-3 text-sm font-semibold text-[var(--color-text-primary)]">
+                      <input
+                        type="checkbox"
+                        checked={collectionModal.cashConfirmed}
+                        onChange={(event) =>
+                          setCollectionModal((current) =>
+                            current ? { ...current, cashConfirmed: event.target.checked } : current,
+                          )
+                        }
+                        className="mt-1 h-4 w-4"
+                      />
+                      <span>Confirmo que recebi o dinheiro em maos</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => void confirmCodCash(collectionModal.order)}
+                      disabled={
+                        busyId === collectionModal.order.id
+                        || !collectionModal.cashConfirmed
+                        || collectionModal.cashReason.trim().length < 3
+                        || resolveDeliveryChargeAmount(collectionModal.order) <= 0
+                        || isDeliveryPaymentResolved(collectionModal.order)
+                        || hasActiveCodPaySuiteCharge(collectionModal.order)
+                      }
+                      className="admin-button-muted mt-3 w-full justify-center disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Receber em dinheiro
+                    </button>
+                  </div>
+                ) : (
                   <button
                     type="button"
-                    onClick={() => void confirmCodCash(collectionModal.order)}
-                    disabled={
-                      busyId === collectionModal.order.id
-                      || !collectionModal.cashConfirmed
-                      || resolveDeliveryChargeAmount(collectionModal.order) <= 0
-                      || isDeliveryPaymentResolved(collectionModal.order)
-                      || hasActiveCodPaySuiteCharge(collectionModal.order)
+                    onClick={() =>
+                      setCollectionModal((current) => (current ? { ...current, cashExceptionOpen: true } : current))
                     }
-                    className="admin-button-muted mt-3 w-full justify-center disabled:cursor-not-allowed disabled:opacity-50"
+                    className="text-center text-xs font-semibold text-[var(--color-text-tertiary)] underline"
                   >
-                    Receber em dinheiro
+                    Cliente so tem dinheiro vivo? (excepcao)
                   </button>
-                </div>
+                )}
               </div>
             </div>
             <div className="admin-modal-footer border-t border-[var(--color-border)] p-4 sm:p-6">
