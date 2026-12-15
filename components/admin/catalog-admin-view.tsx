@@ -1,11 +1,22 @@
 "use client";
 
-import { ReactNode, useEffect, useMemo, useState } from "react";
+import { Dispatch, ReactNode, SetStateAction, useEffect, useMemo, useRef, useState } from "react";
 
 import { AdminBanner, AdminListLoadingOverlay } from "@/components/admin/feedback-state";
 import { ApiError, adminApiFetch, getApiErrorMessage } from "@/lib/admin/api-client";
 import type { CatalogImage, CatalogPage, CatalogProduct, CatalogProductVariantDefinition, CatalogPromotion, CatalogTaxonomy } from "@/lib/admin/catalog-types";
 import type { QuoteOptionsResponse, ShippingRouteOption } from "@/lib/admin/types";
+import {
+  imageRemovalBlockReason,
+  moveItem,
+  moveToFront,
+  orderedImages,
+  photoCountLabel,
+  productCoverUrl,
+  splitImageFiles,
+} from "@/lib/admin/catalog-images";
+
+const CLIENT_APP_URL = (process.env.NEXT_PUBLIC_CLIENT_URL || "http://localhost:3000").replace(/\/$/, "");
 
 type Mode = "products" | "categories" | "brands" | "promotions";
 type Feedback = { tone: "success" | "error"; message: string } | null;
@@ -23,7 +34,7 @@ type SpecificationField = {
   isVariant?: boolean;
 };
 type CatalogSpecificationTemplate = { key: string; label: string; fields: SpecificationField[] };
-type ImageDraft = { id: string; file: File; previewUrl: string; primary: boolean; status: "ready" | "uploading" | "done" | "error" };
+type ImageDraft = { id: string; file: File; previewUrl: string; status: "ready" | "uploading" | "error"; error?: string };
 type CatalogAssetType = "BRAND" | "PROMOTION";
 type CatalogAssetDraft = { file: File; previewUrl: string; status: "ready" | "uploading" | "done" | "error"; error?: string };
 
@@ -66,7 +77,8 @@ const emptyProduct = {
   variants: [] as CatalogProductVariantDefinition[],
 };
 
-type ProductForm = typeof emptyProduct & { id?: number; existingImages?: CatalogImage[] };
+// savedActive: estado guardado no servidor quando o modal abriu (publicado ou rascunho).
+type ProductForm = typeof emptyProduct & { id?: number; existingImages?: CatalogImage[]; savedActive?: boolean };
 type TaxonomyForm = { id?: number; name: string; slug: string; description: string; active: boolean; displayOrder: string; logoUrl?: string; specificationTemplate?: string; parentId: string };
 type PromotionForm = {
   id?: number;
@@ -550,6 +562,7 @@ function productToForm(product: CatalogProduct, duplicate = false): ProductForm 
     templateValues: product.specifications || {},
     variants: product.variants || [],
     existingImages: duplicate ? [] : product.images || [],
+    savedActive: duplicate ? false : product.active,
   };
 }
 
@@ -687,10 +700,10 @@ function EstimatedDeliveryTimeInput({ value, custom, onChange, onCustomChange }:
   );
 }
 
-function StatusPill({ active }: { active: boolean }) {
+function StatusPill({ active, labels = ["Ativo", "Inativo"] }: { active: boolean; labels?: [string, string] }) {
   return (
     <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-black ${active ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>
-      {active ? "Ativo" : "Inativo"}
+      {active ? labels[0] : labels[1]}
     </span>
   );
 }
@@ -799,15 +812,24 @@ function CatalogModal({
   footer: ReactNode;
   onClose: () => void;
 }) {
+  // Clicar fora do modal não o fecha (evita perder um formulário longo por engano); Esc fecha como o botão X.
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/70 p-3 md:p-6" onMouseDown={onClose}>
+    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/70 p-3 md:p-6">
       <section
         role="dialog"
         aria-modal="true"
         aria-labelledby="catalog-modal-title"
         className={`admin-modal-panel flex w-full flex-col overflow-hidden rounded-[26px] border border-white/10 bg-[#111827] text-white shadow-2xl ${size === "large" ? "max-w-[1180px]" : "max-w-[620px]"}`}
-        onMouseDown={(event) => event.stopPropagation()}
       >
         <header className="shrink-0 border-b border-white/10 px-5 py-4 md:px-6">
           <div className="flex items-start justify-between gap-4">
@@ -1024,6 +1046,7 @@ function CatalogDynamicSpecifications({ template, form, onChange }: { template: 
 }
 
 function CatalogPerfumeVariants({ form, onChange }: { form: ProductForm; onChange: (form: ProductForm) => void }) {
+  const productPhotos = orderedImages(form.existingImages);
   const definition = form.variants.find((variant) => variant.key === "volume");
   const options = definition?.options || [];
   const suggestions = ["30 ml", "50 ml", "75 ml", "100 ml", "125 ml", "200 ml"];
@@ -1052,6 +1075,28 @@ function CatalogPerfumeVariants({ form, onChange }: { form: ProductForm; onChang
           <CatalogStatusSwitch label="Disponível" checked={option.available !== false} onChange={(available) => commit(options.map((item, itemIndex) => itemIndex === index ? { ...item, available } : item))} />
           <button type="button" className="rounded-xl border border-red-500 px-3 py-3 text-sm font-bold text-red-400" onClick={() => commit(options.filter((_, itemIndex) => itemIndex !== index))}>Remover</button>
           {option.imageUrl ? <img src={option.imageUrl} alt={option.value} className="h-20 w-20 rounded-xl object-cover" /> : null}
+          {productPhotos.length ? (
+            <div className="md:col-span-5">
+              <p className="mb-2 text-xs font-bold text-slate-400">Ou escolhe uma das fotografias do produto:</p>
+              <div className="flex flex-wrap gap-2">
+                {productPhotos.map((photo) => {
+                  const selected = option.imageUrl === photo.originalUrl;
+                  return (
+                    <button
+                      key={photo.id}
+                      type="button"
+                      aria-pressed={selected}
+                      aria-label={`Usar fotografia ${photo.displayOrder + 1} no volume ${option.value}`}
+                      className={`overflow-hidden rounded-xl border-2 ${selected ? "border-[#E8431A]" : "border-slate-700 hover:border-slate-500"}`}
+                      onClick={() => commit(options.map((item, itemIndex) => itemIndex === index ? { ...item, imageUrl: photo.originalUrl } : item))}
+                    >
+                      <img src={photo.thumbnailUrl || photo.originalUrl} alt="" className="h-14 w-14 object-cover" />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
         </div>
       ))}
       {!options.length ? <p className="text-sm text-amber-300">Adiciona pelo menos um volume com preço, fotografia e disponibilidade.</p> : null}
@@ -1059,95 +1104,221 @@ function CatalogPerfumeVariants({ form, onChange }: { form: ProductForm; onChang
   );
 }
 
-function CatalogImageUploader({
-  existingImages,
+const photoActionButton = "inline-flex min-h-9 min-w-9 items-center justify-center rounded-xl border border-slate-700 bg-slate-900 px-2.5 text-xs font-bold text-slate-200 transition hover:border-[#E8431A]/60 hover:text-[#FF8066] disabled:cursor-not-allowed disabled:opacity-40";
+const photoDangerButton = "inline-flex min-h-9 items-center justify-center rounded-xl border border-red-700/60 bg-red-950/30 px-2.5 text-xs font-bold text-red-200 transition hover:bg-red-950/60 disabled:cursor-not-allowed disabled:opacity-40";
+
+function newImageDrafts(files: File[]): ImageDraft[] {
+  return files.map((file, index) => ({
+    id: `${file.name}-${file.lastModified}-${index}-${crypto.randomUUID()}`,
+    file,
+    previewUrl: URL.createObjectURL(file),
+    status: "ready" as const,
+  }));
+}
+
+/**
+ * Gestão das fotografias do produto.
+ * - Produto ainda por criar: as fotografias ficam em espera e são enviadas quando se guarda.
+ * - Produto já guardado (publicado ou rascunho): adicionar, remover, reordenar e escolher a capa
+ *   ficam guardados logo no servidor, sem carregar em "Guardar".
+ * Em ambos os casos a primeira fotografia é a capa que o cliente vê na loja.
+ */
+function CatalogImageManager({
+  productId,
+  published,
+  images,
   drafts,
-  onChange,
+  onDraftsChange,
+  onImagesChange,
 }: {
-  existingImages?: CatalogImage[];
+  productId?: number;
+  published: boolean;
+  images: CatalogImage[];
   drafts: ImageDraft[];
-  onChange: (drafts: ImageDraft[]) => void;
+  onDraftsChange: Dispatch<SetStateAction<ImageDraft[]>>;
+  onImagesChange: (images: CatalogImage[]) => void;
 }) {
-  const [fileError, setFileError] = useState("");
-  function addFiles(files: FileList | null) {
-    if (!files?.length) return;
-    const accepted = Array.from(files).filter((file) => ["image/jpeg", "image/png", "image/webp"].includes(file.type) && file.size <= 8 * 1024 * 1024);
-    const rejected = files.length - accepted.length;
-    setFileError(rejected ? `${rejected} fotografia(s) ignorada(s). Usa JPG, PNG ou WEBP com até 8 MB.` : "");
-    const next = accepted.map((file, index) => ({
-      id: `${file.name}-${file.lastModified}-${index}-${crypto.randomUUID()}`,
-      file,
-      previewUrl: URL.createObjectURL(file),
-      primary: !existingImages?.length && drafts.length === 0 && index === 0,
-      status: "ready" as const,
-    }));
-    onChange([...drafts, ...next]);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<Feedback>(null);
+  const [dragging, setDragging] = useState(false);
+  const live = Boolean(productId);
+  const saved = orderedImages(images);
+  const total = saved.length + drafts.length;
+  const uploading = drafts.some((draft) => draft.status === "uploading");
+  const locked = busy || uploading;
+
+  async function uploadNow(list: ImageDraft[]) {
+    if (!productId || !list.length) return;
+    let failed = 0;
+    for (const draft of list) {
+      onDraftsChange((current) => current.map((item) => item.id === draft.id ? { ...item, status: "uploading", error: undefined } : item));
+      try {
+        const body = new FormData();
+        body.append("files", draft.file);
+        const product = await adminApiFetch<CatalogProduct>(`/api/admin/catalog/products/${productId}/images`, { method: "POST", body });
+        onImagesChange(product?.images || []);
+        onDraftsChange((current) => current.filter((item) => item.id !== draft.id));
+        URL.revokeObjectURL(draft.previewUrl);
+      } catch (error) {
+        failed += 1;
+        const message = getApiErrorMessage(error) || "Não foi possível enviar esta fotografia.";
+        onDraftsChange((current) => current.map((item) => item.id === draft.id ? { ...item, status: "error", error: message } : item));
+      }
+    }
+    setNotice(failed
+      ? { tone: "error", message: `${failed} fotografia${failed === 1 ? "" : "s"} não ${failed === 1 ? "foi enviada" : "foram enviadas"}. Usa "Tentar de novo" na fotografia.` }
+      : { tone: "success", message: list.length === 1 ? "Fotografia adicionada." : `${list.length} fotografias adicionadas.` });
   }
 
-  function move(id: string, direction: -1 | 1) {
-    const index = drafts.findIndex((draft) => draft.id === id);
-    const target = index + direction;
-    if (index < 0 || target < 0 || target >= drafts.length) return;
-    const next = [...drafts];
-    [next[index], next[target]] = [next[target], next[index]];
-    onChange(next);
+  function addFiles(fileList: FileList | null) {
+    if (!fileList?.length || locked) return;
+    const { accepted, message } = splitImageFiles(Array.from(fileList));
+    setNotice(message ? { tone: "error", message } : null);
+    if (!accepted.length) return;
+    const next = newImageDrafts(accepted);
+    onDraftsChange((current) => [...current, ...next]);
+    if (live) void uploadNow(next);
   }
+
+  async function runOnServer(task: () => Promise<CatalogProduct | undefined>, success: string) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const product = await task();
+      onImagesChange(product?.images || []);
+      setNotice({ tone: "success", message: success });
+    } catch (error) {
+      setNotice({ tone: "error", message: getApiErrorMessage(error) || "Não foi possível alterar as fotografias. Tenta novamente." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Grava uma nova ordem e garante que a primeira fotografia é a capa.
+  function saveOrder(ids: number[], success: string) {
+    if (!productId) return;
+    void runOnServer(async () => {
+      let product = await adminApiFetch<CatalogProduct>(`/api/admin/catalog/products/${productId}/images/reorder`, {
+        method: "PATCH",
+        body: JSON.stringify({ imageIds: ids }),
+      });
+      const first = orderedImages(product?.images)[0];
+      if (first && !first.primaryImage) {
+        product = await adminApiFetch<CatalogProduct>(`/api/admin/catalog/products/${productId}/images/${first.id}/primary`, { method: "PATCH" });
+      }
+      return product;
+    }, success);
+  }
+
+  function removeSaved(image: CatalogImage) {
+    if (!productId) return;
+    const blocked = imageRemovalBlockReason({ published, savedCount: saved.length });
+    if (blocked) {
+      setNotice({ tone: "error", message: blocked });
+      return;
+    }
+    if (!window.confirm("Remover esta fotografia? Deixa de aparecer na loja imediatamente.")) return;
+    void runOnServer(
+      () => adminApiFetch<CatalogProduct>(`/api/admin/catalog/products/${productId}/images/${image.id}`, { method: "DELETE" }),
+      "Fotografia removida.",
+    );
+  }
+
+  function removeDraft(draft: ImageDraft) {
+    URL.revokeObjectURL(draft.previewUrl);
+    onDraftsChange((current) => current.filter((item) => item.id !== draft.id));
+  }
+
+  const savedIds = saved.map((image) => image.id);
 
   return (
     <div className="space-y-4">
-      <label
-        className="flex min-h-[180px] cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-[#E8431A]/55 bg-[#E8431A]/8 px-6 py-8 text-center outline-none transition hover:bg-[#E8431A]/12 focus-within:ring-4 focus-within:ring-[#E8431A]/20"
-        onDragOver={(event) => event.preventDefault()}
-        onDrop={(event) => {
-          event.preventDefault();
-          addFiles(event.dataTransfer.files);
-        }}
-      >
-        <span className="text-lg font-black text-slate-100">Arrasta fotografias para aqui</span>
-        <span className="mt-2 text-sm leading-6 text-slate-400">JPG, PNG ou WEBP até 8 MB. Também podes clicar para selecionar.</span>
-        <input type="file" multiple accept="image/jpeg,image/png,image/webp" className="sr-only" onChange={(event) => { addFiles(event.target.files); event.currentTarget.value = ""; }} />
-      </label>
-      {fileError ? <p role="alert" className="rounded-xl border border-red-700/50 bg-red-950/40 px-4 py-3 text-sm font-semibold text-red-200">{fileError}</p> : null}
+      <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+        <p className="text-sm font-bold text-slate-200">
+          {photoCountLabel(total)}
+          {total ? <span className="font-normal text-slate-400"> · a primeira é a capa na loja</span> : null}
+        </p>
+        <p className="text-xs text-slate-400">
+          {live ? "As alterações às fotografias ficam guardadas logo, sem precisar de carregar em Guardar." : "As fotografias são enviadas quando guardares o produto."}
+        </p>
+      </div>
 
-      {existingImages?.length ? (
-        <div>
-          <p className="mb-2 text-sm font-bold text-slate-200">Fotografias atuais</p>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {existingImages.map((image) => (
-              <div key={image.id} className="overflow-hidden rounded-2xl border border-slate-700 bg-slate-950">
-                <img src={image.thumbnailUrl || image.originalUrl} alt={image.altText || "Fotografia do produto"} className="h-32 w-full object-cover" />
-                <div className="flex items-center justify-between px-3 py-2 text-xs text-slate-300">
-                  <span>Ordem {image.displayOrder}</span>
-                  {image.primaryImage ? <span className="font-bold text-[#FF8066]">Principal</span> : null}
+      <div aria-live="polite">
+        {notice ? (
+          <p className={`rounded-xl border px-4 py-3 text-sm font-semibold ${notice.tone === "error" ? "border-red-700/50 bg-red-950/40 text-red-200" : "border-emerald-700/50 bg-emerald-950/30 text-emerald-200"}`}>
+            {notice.message}
+          </p>
+        ) : null}
+      </div>
+
+      <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+        {saved.map((image, index) => {
+          const isCover = index === 0;
+          return (
+            <li key={image.id} className={`min-w-0 overflow-hidden rounded-2xl border bg-slate-950 ${isCover ? "border-[#E8431A]/70" : "border-slate-700"}`}>
+              <div className="relative aspect-square bg-slate-900">
+                <img src={image.thumbnailUrl || image.originalUrl} alt={image.altText || `Fotografia ${index + 1}`} className="h-full w-full object-cover" />
+                <span className={`absolute left-2 top-2 rounded-full px-2 py-0.5 text-[11px] font-black ${isCover ? "bg-[#E8431A] text-white" : "bg-slate-950/80 text-slate-200"}`}>
+                  {isCover ? "Capa" : index + 1}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 p-2">
+                <button type="button" className={photoActionButton} disabled={locked || index === 0} aria-label={`Mover a fotografia ${index + 1} para a esquerda`} onClick={() => saveOrder(moveItem(savedIds, index, -1), "Ordem actualizada.")}>←</button>
+                <button type="button" className={photoActionButton} disabled={locked || index === saved.length - 1} aria-label={`Mover a fotografia ${index + 1} para a direita`} onClick={() => saveOrder(moveItem(savedIds, index, 1), "Ordem actualizada.")}>→</button>
+                {!isCover ? <button type="button" className={photoActionButton} disabled={locked} onClick={() => saveOrder(moveToFront(savedIds, index), "Nova capa definida.")}>Tornar capa</button> : null}
+                <a href={image.originalUrl} target="_blank" rel="noreferrer" className={photoActionButton}>Ver</a>
+                <button type="button" className={photoDangerButton} disabled={locked} onClick={() => removeSaved(image)}>Remover</button>
+              </div>
+            </li>
+          );
+        })}
+
+        {drafts.map((draft, index) => {
+          const position = saved.length + index;
+          const isCover = position === 0;
+          return (
+            <li key={draft.id} className={`min-w-0 overflow-hidden rounded-2xl border bg-slate-950 ${draft.status === "error" ? "border-red-700/70" : isCover ? "border-[#E8431A]/70" : "border-slate-700"}`}>
+              <div className="relative aspect-square bg-slate-900">
+                <img src={draft.previewUrl} alt={draft.file.name} className={`h-full w-full object-cover ${draft.status === "uploading" ? "opacity-50" : ""}`} />
+                <span className={`absolute left-2 top-2 rounded-full px-2 py-0.5 text-[11px] font-black ${isCover ? "bg-[#E8431A] text-white" : "bg-slate-950/80 text-slate-200"}`}>
+                  {isCover ? "Capa" : position + 1}
+                </span>
+                {draft.status === "uploading" ? <span className="absolute inset-x-2 bottom-2 rounded-lg bg-slate-950/85 px-2 py-1 text-center text-xs font-bold text-slate-100">A enviar...</span> : null}
+              </div>
+              <div className="space-y-1.5 p-2">
+                <p className="truncate text-xs font-semibold text-slate-300" title={draft.file.name}>{draft.file.name}</p>
+                {draft.status === "error" ? <p className="text-xs font-semibold text-red-300">{draft.error}</p> : null}
+                {draft.status === "ready" && !live ? <p className="text-xs text-slate-500">Enviada ao guardar</p> : null}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {!live ? (
+                    <>
+                      <button type="button" className={photoActionButton} disabled={index === 0} aria-label={`Mover ${draft.file.name} para a esquerda`} onClick={() => onDraftsChange((current) => moveItem(current, index, -1))}>←</button>
+                      <button type="button" className={photoActionButton} disabled={index === drafts.length - 1} aria-label={`Mover ${draft.file.name} para a direita`} onClick={() => onDraftsChange((current) => moveItem(current, index, 1))}>→</button>
+                      {!isCover ? <button type="button" className={photoActionButton} onClick={() => onDraftsChange((current) => moveToFront(current, index))}>Tornar capa</button> : null}
+                    </>
+                  ) : null}
+                  {live && draft.status === "error" ? <button type="button" className={photoActionButton} disabled={busy} onClick={() => void uploadNow([draft])}>Tentar de novo</button> : null}
+                  {draft.status !== "uploading" ? <button type="button" className={photoDangerButton} onClick={() => removeDraft(draft)}>Remover</button> : null}
                 </div>
               </div>
-            ))}
-          </div>
-        </div>
-      ) : null}
+            </li>
+          );
+        })}
 
-      {drafts.length ? (
-        <div>
-          <p className="mb-2 text-sm font-bold text-slate-200">Novas fotografias</p>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {drafts.map((draft, index) => (
-              <div key={draft.id} className="overflow-hidden rounded-2xl border border-slate-700 bg-slate-950">
-                <img src={draft.previewUrl} alt={draft.file.name} className="h-32 w-full object-cover" />
-                <div className="space-y-2 p-3">
-                  <p className="truncate text-xs font-bold text-slate-100">{draft.file.name}</p>
-                  <div className="flex flex-wrap gap-2">
-                    <button type="button" className="rounded-xl border border-slate-700 px-2 py-1 text-xs font-bold text-slate-200" onClick={() => onChange(drafts.map((item) => ({ ...item, primary: item.id === draft.id })))}>Principal</button>
-                    <button type="button" className="rounded-xl border border-slate-700 px-2 py-1 text-xs font-bold text-slate-200 disabled:opacity-40" disabled={index === 0} onClick={() => move(draft.id, -1)}>Subir</button>
-                    <button type="button" className="rounded-xl border border-slate-700 px-2 py-1 text-xs font-bold text-slate-200 disabled:opacity-40" disabled={index === drafts.length - 1} onClick={() => move(draft.id, 1)}>Descer</button>
-                    <button type="button" className="rounded-xl border border-red-700/60 px-2 py-1 text-xs font-bold text-red-200" onClick={() => onChange(drafts.filter((item) => item.id !== draft.id))}>Remover</button>
-                  </div>
-                  <p className="text-xs text-slate-500">{draft.primary ? "Imagem principal" : "Pronta para envio"}</p>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : null}
+        <li className={total ? "min-w-0" : "col-span-2 sm:col-span-3 lg:col-span-5"}>
+          <label
+            className={`flex h-full cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed px-4 py-6 text-center transition focus-within:ring-4 focus-within:ring-[#E8431A]/20 ${total ? "min-h-[160px]" : "min-h-[180px]"} ${dragging ? "border-[#E8431A] bg-[#E8431A]/15" : "border-[#E8431A]/55 bg-[#E8431A]/8 hover:bg-[#E8431A]/12"} ${locked ? "pointer-events-none opacity-60" : ""}`}
+            onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(event) => { event.preventDefault(); setDragging(false); addFiles(event.dataTransfer.files); }}
+          >
+            <span className="text-2xl font-black text-[#FF8066]" aria-hidden="true">+</span>
+            <span className="mt-1 text-sm font-black text-slate-100">{total ? "Adicionar fotografias" : "Arrasta fotografias para aqui"}</span>
+            <span className="mt-1 text-xs leading-5 text-slate-400">{total ? "Clica ou arrasta" : "ou clica para selecionar"} · JPG, PNG ou WEBP até 8 MB</span>
+            <input type="file" multiple accept="image/jpeg,image/png,image/webp" className="sr-only" disabled={locked} onChange={(event) => { addFiles(event.target.files); event.currentTarget.value = ""; }} />
+          </label>
+        </li>
+      </ul>
     </div>
   );
 }
@@ -1239,6 +1410,7 @@ function CatalogProductModal({
   feedback,
   onChange,
   onSpecsChange,
+  onDraftsChange,
   onImagesChange,
   onSubmit,
   onClose,
@@ -1255,7 +1427,8 @@ function CatalogProductModal({
   feedback: Feedback;
   onChange: (form: ProductForm) => void;
   onSpecsChange: (rows: SpecRow[]) => void;
-  onImagesChange: (drafts: ImageDraft[]) => void;
+  onDraftsChange: Dispatch<SetStateAction<ImageDraft[]>>;
+  onImagesChange: (images: CatalogImage[]) => void;
   onSubmit: (action: ProductAction) => void;
   onClose: () => void;
 }) {
@@ -1297,25 +1470,42 @@ function CatalogProductModal({
     <CatalogModal
       open={open}
       title={form.id ? "Editar produto por encomenda" : "Adicionar produto por encomenda"}
-      subtitle="Cria um produto para o catálogo “Escolhas da ShopeeMz”. O cliente verá apenas o preço final em Meticais."
+      subtitle={form.id
+        ? form.savedActive
+          ? "Publicado: está visível na loja. As alterações aos dados só aparecem ao cliente depois de guardares."
+          : "Rascunho: não aparece na loja até o publicares."
+        : "Cria um produto para o catálogo “Escolhas da ShopeeMz”. O cliente verá apenas o preço final em Meticais."}
       onClose={onClose}
       footer={
         <div className="space-y-3">
           {feedback ? <AdminBanner tone={feedback.tone} message={feedback.message} /> : null}
           <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <button type="button" className={secondaryButton} onClick={onClose}>Cancelar</button>
-            <div className="flex flex-col gap-3 sm:flex-row">
-              <button type="button" className={secondaryButton} disabled={saving} onClick={() => onSubmit("draft")}>{saving ? "A guardar..." : "Guardar rascunho"}</button>
-              <button type="button" className={primaryButton} disabled={saving} onClick={() => onSubmit("publish")}>{saving ? "A publicar..." : "Publicar produto"}</button>
+            {/* No telemóvel o X do topo fecha; aqui poupa-se espaço para o formulário. */}
+            <button type="button" className={`${secondaryButton} max-sm:hidden`} disabled={saving} onClick={onClose}>Cancelar</button>
+            <div className="grid grid-cols-2 gap-3 sm:flex sm:flex-row">
+              <button type="button" className={secondaryButton} disabled={saving} onClick={() => onSubmit("draft")}>{saving ? "A guardar..." : form.savedActive ? "Passar a rascunho" : "Guardar rascunho"}</button>
+              <button type="button" className={primaryButton} disabled={saving} onClick={() => onSubmit("publish")}>{saving ? "A guardar..." : form.savedActive ? "Guardar alterações" : "Publicar produto"}</button>
             </div>
           </div>
         </div>
       }
     >
       <div className="space-y-6">
-        {feedback ? <AdminBanner tone={feedback.tone} message={feedback.message} /> : null}
+        <nav aria-label="Secções do produto" className="sticky -top-5 z-10 -mx-5 -mt-5 flex gap-2 overflow-x-auto border-b border-white/10 bg-[#111827]/95 [scrollbar-width:none] px-5 py-3 backdrop-blur md:-mx-6 md:px-6">
+          {[
+            ["catalog-section-info", "Informação"],
+            ["catalog-section-photos", `Fotografias (${(form.existingImages?.length || 0) + images.length})`],
+            ...(form.pricingMode === "FIXED_PRICE" ? [["catalog-section-price", "Preço"]] : []),
+            ["catalog-section-content", "Conteúdo"],
+            ["catalog-section-visibility", "Visibilidade"],
+          ].map(([id, label]) => (
+            <button key={id} type="button" className="shrink-0 rounded-full border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-bold text-slate-200 transition hover:border-[#E8431A]/60 hover:text-[#FF8066]" onClick={() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+              {label}
+            </button>
+          ))}
+        </nav>
 
-        <section className="rounded-3xl border border-slate-700 bg-slate-900/70 p-4">
+        <section id="catalog-section-info" className="scroll-mt-16 rounded-3xl border border-slate-700 bg-slate-900/70 p-4">
           <h3 className="font-[family-name:var(--font-sora)] text-lg font-semibold text-slate-100">Informação principal</h3>
           <div className="mt-4 grid gap-4 md:grid-cols-2 lg:grid-cols-3">
             <Field label="Nome do produto"><input className="admin-input bg-slate-950/60 text-slate-100" value={form.name} onChange={(event) => onChange({ ...form, name: event.target.value })} required /></Field>
@@ -1356,13 +1546,22 @@ function CatalogProductModal({
           </div>
         </section>
 
-        <section className="rounded-3xl border border-slate-700 bg-slate-900/70 p-4">
+        <section id="catalog-section-photos" className="scroll-mt-16 rounded-3xl border border-slate-700 bg-slate-900/70 p-4">
           <h3 className="font-[family-name:var(--font-sora)] text-lg font-semibold text-slate-100">Fotografias</h3>
-          <p className="mt-1 text-sm text-slate-400">Pelo menos uma imagem é obrigatória para publicar.</p>
-          <div className="mt-4"><CatalogImageUploader existingImages={form.existingImages} drafts={images} onChange={onImagesChange} /></div>
+          <p className="mt-1 text-sm text-slate-400">Pelo menos uma fotografia é obrigatória para publicar.</p>
+          <div className="mt-4">
+            <CatalogImageManager
+              productId={form.id}
+              published={Boolean(form.savedActive)}
+              images={form.existingImages || []}
+              drafts={images}
+              onDraftsChange={onDraftsChange}
+              onImagesChange={onImagesChange}
+            />
+          </div>
         </section>
 
-        {form.pricingMode === "FIXED_PRICE" ? <section className="rounded-3xl border border-slate-700 bg-slate-900/70 p-4">
+        {form.pricingMode === "FIXED_PRICE" ? <section id="catalog-section-price" className="scroll-mt-16 rounded-3xl border border-slate-700 bg-slate-900/70 p-4">
           <h3 className="font-[family-name:var(--font-sora)] text-lg font-semibold text-slate-100">Preço e importação</h3>
           <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_320px]">
             <div className="grid gap-4 md:grid-cols-2">
@@ -1410,7 +1609,7 @@ function CatalogProductModal({
           </div>
         </section> : null}
 
-        <section className="rounded-3xl border border-slate-700 bg-slate-900/70 p-4">
+        <section id="catalog-section-content" className="scroll-mt-16 rounded-3xl border border-slate-700 bg-slate-900/70 p-4">
           <h3 className="font-[family-name:var(--font-sora)] text-lg font-semibold text-slate-100">Conteúdo</h3>
           <div className="mt-4 space-y-4">
             <Field label="Descrição completa"><textarea className="admin-input min-h-36 resize-y bg-slate-950/60 text-slate-100" value={form.description} onChange={(event) => onChange({ ...form, description: event.target.value })} /></Field>
@@ -1423,10 +1622,10 @@ function CatalogProductModal({
           </div>
         </section>
 
-        <section className="rounded-3xl border border-slate-700 bg-slate-900/70 p-4">
-          <h3 className="font-[family-name:var(--font-sora)] text-lg font-semibold text-slate-100">Visibilidade</h3>
+        <section id="catalog-section-visibility" className="scroll-mt-16 rounded-3xl border border-slate-700 bg-slate-900/70 p-4">
+          <h3 className="font-[family-name:var(--font-sora)] text-lg font-semibold text-slate-100">Visibilidade e destaques</h3>
+          <p className="mt-1 text-sm text-slate-400">Publicar ou passar a rascunho faz-se com os botões em baixo.</p>
           <div className="mt-4 grid gap-3 md:grid-cols-2">
-            <CatalogStatusSwitch label="Produto ativo" checked={form.active} onChange={(checked) => onChange({ ...form, active: checked })} />
             <CatalogStatusSwitch label="Mostrar na página inicial" checked={form.featured} onChange={(checked) => onChange({ ...form, featured: checked })} />
             <CatalogStatusSwitch label="Marcar como novidade" checked={form.newProduct} onChange={(checked) => onChange({ ...form, newProduct: checked })} />
             <CatalogStatusSwitch label="Marcar como mais vendido" checked={form.bestSeller} onChange={(checked) => onChange({ ...form, bestSeller: checked })} />
@@ -1626,6 +1825,7 @@ function CatalogProductList({
   totalPages,
   onPageChange,
   onEdit,
+  onEditPhotos,
   onDuplicate,
   onToggle,
   onDelete,
@@ -1636,6 +1836,7 @@ function CatalogProductList({
   totalPages: number;
   onPageChange: (page: number) => void;
   onEdit: (product: CatalogProduct) => void;
+  onEditPhotos: (product: CatalogProduct) => void;
   onDuplicate: (product: CatalogProduct) => void;
   onToggle: (product: CatalogProduct) => void;
   onDelete: (product: CatalogProduct) => void;
@@ -1647,28 +1848,41 @@ function CatalogProductList({
         <p className="text-xs font-semibold text-slate-500">Página {Math.min(page + 1, Math.max(totalPages, 1))} de {Math.max(totalPages, 1)}</p>
       </div>
       <div className="divide-y divide-slate-100">
-        {products.map((product) => (
-          <article key={product.id} className="grid gap-4 p-4 lg:grid-cols-[112px_1fr_auto]">
-            <img src={product.images?.[0]?.thumbnailUrl || "/placeholder.png"} alt={product.name} className="h-28 w-28 rounded-2xl bg-slate-100 object-cover" />
+        {products.map((product) => {
+          const cover = productCoverUrl(product);
+          const photoCount = product.images?.length || 0;
+          return (
+          <article key={product.id} className="grid grid-cols-[88px_1fr] gap-4 p-4 lg:grid-cols-[112px_1fr_auto]">
+            <button type="button" className="group relative h-[88px] w-[88px] overflow-hidden rounded-2xl bg-slate-100 lg:h-28 lg:w-28" onClick={() => onEditPhotos(product)} aria-label={`Gerir fotografias de ${product.name}`}>
+              {cover ? (
+                <img src={cover} alt="" className="h-full w-full object-cover transition group-hover:scale-105" />
+              ) : (
+                <span className="flex h-full w-full items-center justify-center px-2 text-center text-xs font-bold text-slate-400">Sem fotografia</span>
+              )}
+              <span className="absolute bottom-1.5 right-1.5 rounded-full bg-slate-950/80 px-2 py-0.5 text-[11px] font-bold text-white">{photoCount} foto{photoCount === 1 ? "" : "s"}</span>
+            </button>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="font-[family-name:var(--font-sora)] text-lg font-semibold text-slate-950">{product.name}</h2>
-                <StatusPill active={product.active} />
+                <StatusPill active={product.active} labels={["Publicado", "Rascunho"]} />
+                {product.active && !photoCount ? <span className="rounded-full bg-red-50 px-2 py-1 text-xs font-bold text-red-700">Publicado sem fotografia</span> : null}
                 {product.badges?.map((badge) => <span key={badge} className="rounded-full bg-orange-50 px-2 py-1 text-xs font-bold text-[#E8431A]">{badge}</span>)}
               </div>
               <p className="mt-1 text-sm text-slate-500">{product.category?.name || "Sem categoria"} · {product.brand?.name || "Sem marca"} · {product.estimatedDeliveryTime || product.estimatedDeadline || "Sem prazo"}</p>
               <p className="mt-2 font-[family-name:var(--font-sora)] text-xl font-black text-slate-950">{product.pricingMode === "QUOTE_REQUIRED" ? "Preço sob consulta" : money(Number(product.finalPrice || 0))}</p>
               <p className="mt-1 line-clamp-2 text-sm leading-6 text-slate-500">{product.shortDescription || "Sem descrição curta."}</p>
             </div>
-            <div className="flex flex-wrap content-start gap-2 lg:justify-end">
+            <div className="col-span-2 flex flex-wrap content-start gap-2 lg:col-span-1 lg:max-w-[340px] lg:justify-end">
               <button type="button" className={lightSecondaryButton} onClick={() => onEdit(product)}>Editar</button>
+              <button type="button" className={lightSecondaryButton} onClick={() => onEditPhotos(product)}>Fotografias</button>
               <button type="button" className={lightSecondaryButton} onClick={() => onDuplicate(product)}>Duplicar</button>
-              <button type="button" className={lightSecondaryButton} onClick={() => onToggle(product)}>{product.active ? "Desativar" : "Ativar"}</button>
+              <button type="button" className={lightSecondaryButton} onClick={() => onToggle(product)}>{product.active ? "Passar a rascunho" : "Publicar"}</button>
+              {product.active ? <a href={`${CLIENT_APP_URL}/catalogo/${product.slug}`} target="_blank" className={lightSecondaryButton} rel="noreferrer">Ver na loja</a> : null}
               <button type="button" className={dangerButton} onClick={() => onDelete(product)}>Eliminar</button>
-              <a href={`/catalogo/${product.slug}`} target="_blank" className={lightSecondaryButton} rel="noreferrer">Ver página</a>
             </div>
           </article>
-        ))}
+          );
+        })}
       </div>
       <div className="flex items-center justify-between gap-3 border-t border-slate-100 px-4 py-4">
         <button type="button" className={lightSecondaryButton} disabled={page <= 0} onClick={() => onPageChange(page - 1)}>Anterior</button>
@@ -1817,6 +2031,10 @@ export function CatalogAdminView({ mode }: { mode: Mode }) {
   const [modalFeedback, setModalFeedback] = useState<Feedback>(null);
   const [taxonomyFieldErrors, setTaxonomyFieldErrors] = useState<FieldErrors>({});
   const [productModalOpen, setProductModalOpen] = useState(false);
+  // Fotografia: as alterações em modo edição vão logo para o servidor; ao fechar, a lista é recarregada.
+  const productImagesChangedRef = useRef(false);
+  // Fotografia do formulário quando o modal abriu, para avisar antes de fechar com alterações por guardar.
+  const productSnapshotRef = useRef("");
   const [taxonomyModalOpen, setTaxonomyModalOpen] = useState(false);
   const [promotionModalOpen, setPromotionModalOpen] = useState(false);
 
@@ -1835,9 +2053,10 @@ export function CatalogAdminView({ mode }: { mode: Mode }) {
     return promotions.filter((item) => `${item.name} ${item.slug} ${item.description || ""}`.toLowerCase().includes(needle));
   }, [search, promotions]);
 
-  async function load(nextPage = page) {
+  // keepFeedback: recarregar depois de guardar sem apagar a mensagem de sucesso.
+  async function load(nextPage = page, keepFeedback = false) {
     setLoading(true);
-    setFeedback(null);
+    if (!keepFeedback) setFeedback(null);
     try {
       const [productPage, categoryList, brandList, promotionList] = await Promise.all([
         adminApiFetch<CatalogPage<CatalogProduct>>(`/api/admin/catalog/products?page=${nextPage}&size=20${search ? `&search=${encodeURIComponent(search)}` : ""}`),
@@ -1866,11 +2085,35 @@ export function CatalogAdminView({ mode }: { mode: Mode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode]);
 
+  function productSnapshot(form: ProductForm, rows: SpecRow[]) {
+    // As fotografias guardadas ficam de fora: em edição já são gravadas logo.
+    return JSON.stringify({ ...form, existingImages: undefined, savedActive: undefined, rows: rows.map(({ key, value }) => ({ key, value })) });
+  }
+
   function resetProductModal() {
+    imageDrafts.forEach((draft) => URL.revokeObjectURL(draft.previewUrl));
     setProductForm(emptyProduct);
     setSpecRows(specsToRows());
     setImageDrafts([]);
     setModalFeedback(null);
+    productImagesChangedRef.current = false;
+    productSnapshotRef.current = productSnapshot(emptyProduct, specsToRows());
+  }
+
+  function closeProductModal() {
+    if (saving) return;
+    const pendingPhotos = imageDrafts.some((draft) => draft.status !== "uploading");
+    const changed = productSnapshot(productForm, specRows) !== productSnapshotRef.current;
+    if ((changed || pendingPhotos) && !window.confirm("Tens alterações por guardar. Fechar sem guardar?")) return;
+    const reload = productImagesChangedRef.current;
+    setProductModalOpen(false);
+    resetProductModal();
+    if (reload) void load(page);
+  }
+
+  function updateProductImages(images: CatalogImage[]) {
+    productImagesChangedRef.current = true;
+    setProductForm((current) => ({ ...current, existingImages: images }));
   }
 
   function updateTaxonomyForm(nextForm: TaxonomyForm) {
@@ -1896,7 +2139,7 @@ export function CatalogAdminView({ mode }: { mode: Mode }) {
     }
   }
 
-  function editProduct(product: CatalogProduct, duplicate = false) {
+  function editProduct(product: CatalogProduct, duplicate = false, section?: "photos") {
     let form = productToForm(product, duplicate);
     if (!form.routeId && quoteOptions?.routes?.length) {
       const rate = Number(product.exchangeRateSnapshot || 0);
@@ -1915,21 +2158,38 @@ export function CatalogAdminView({ mode }: { mode: Mode }) {
         };
       }
     }
+    const rows = specsToRows(product.specifications);
     setProductForm(form);
-    setSpecRows(specsToRows(product.specifications));
+    setSpecRows(rows);
     setImageDrafts([]);
     setModalFeedback(null);
+    productImagesChangedRef.current = false;
+    productSnapshotRef.current = productSnapshot(form, rows);
     setProductModalOpen(true);
+    if (section === "photos") {
+      window.setTimeout(() => document.getElementById("catalog-section-photos")?.scrollIntoView({ block: "start" }), 80);
+    }
   }
 
+  // Envia as fotografias em espera, pela ordem do ecrã (a primeira fica a capa). Devolve quantas falharam.
   async function uploadProductImages(productId: number, drafts: ImageDraft[]) {
-    if (!drafts.length) return;
+    let failed = 0;
     for (const draft of drafts) {
-      const body = new FormData();
-      body.append("files", draft.file);
-      await adminApiFetch(`/api/admin/catalog/products/${productId}/images`, { method: "POST", body });
-      setImageDrafts((current) => current.filter((item) => item.id !== draft.id));
+      setImageDrafts((current) => current.map((item) => item.id === draft.id ? { ...item, status: "uploading", error: undefined } : item));
+      try {
+        const body = new FormData();
+        body.append("files", draft.file);
+        const product = await adminApiFetch<CatalogProduct>(`/api/admin/catalog/products/${productId}/images`, { method: "POST", body });
+        updateProductImages(product?.images || []);
+        setImageDrafts((current) => current.filter((item) => item.id !== draft.id));
+        URL.revokeObjectURL(draft.previewUrl);
+      } catch (error) {
+        failed += 1;
+        const message = getApiErrorMessage(error) || "Não foi possível enviar esta fotografia.";
+        setImageDrafts((current) => current.map((item) => item.id === draft.id ? { ...item, status: "error", error: message } : item));
+      }
     }
+    return failed;
   }
 
   async function uploadCatalogAsset(type: CatalogAssetType, draft: CatalogAssetDraft) {
@@ -1953,21 +2213,48 @@ export function CatalogAdminView({ mode }: { mode: Mode }) {
 
     setSaving(true);
     setModalFeedback(null);
+    const wasPublished = Boolean(pricedForm.savedActive);
     try {
       setProductForm(pricedForm);
-      const payload = buildProductPayload(pricedForm, specRows, action, template);
+      const pendingDrafts = imageDrafts.filter((draft) => draft.status !== "uploading");
+      const creating = !pricedForm.id;
+      // Produto novo com fotografias: cria-se primeiro como rascunho e só se publica depois de as
+      // fotografias chegarem, para nunca ficar publicado sem imagem.
+      const firstAction: ProductAction = creating && action === "publish" && pendingDrafts.length ? "draft" : action;
       const saved = await adminApiFetch<CatalogProduct>(`/api/admin/catalog/products${pricedForm.id ? `/${pricedForm.id}` : ""}`, {
         method: pricedForm.id ? "PUT" : "POST",
-        body: JSON.stringify(payload),
+        body: JSON.stringify(buildProductPayload(pricedForm, specRows, firstAction, template)),
       });
       const productId = pricedForm.id || saved?.id;
-      if (productId && imageDrafts.length) {
-        await uploadProductImages(productId, imageDrafts);
+      if (!productId) throw new Error("O servidor não devolveu o produto guardado.");
+      if (creating) {
+        // A partir daqui o modal passa a editar este produto: tentar de novo não cria um duplicado.
+        const createdForm = { ...pricedForm, id: productId, savedActive: Boolean(saved?.active), existingImages: saved?.images || [] };
+        setProductForm(createdForm);
+        productSnapshotRef.current = productSnapshot(createdForm, specRows);
+        productImagesChangedRef.current = true;
+      }
+      const failed = pendingDrafts.length ? await uploadProductImages(productId, pendingDrafts) : 0;
+      if (failed) {
+        setModalFeedback({
+          tone: "error",
+          message: `O produto foi guardado${firstAction !== action ? " como rascunho" : ""}, mas ${failed} fotografia${failed === 1 ? "" : "s"} não ${failed === 1 ? "foi enviada" : "foram enviadas"}. Tenta de novo na secção Fotografias${firstAction !== action ? " e depois publica" : ""}.`,
+        });
+        return;
+      }
+      if (firstAction !== action) {
+        await adminApiFetch<CatalogProduct>(`/api/admin/catalog/products/${productId}`, {
+          method: "PUT",
+          body: JSON.stringify(buildProductPayload(pricedForm, specRows, action, template)),
+        });
       }
       setProductModalOpen(false);
       resetProductModal();
-      setFeedback({ tone: "success", message: action === "publish" ? "Produto publicado." : "Rascunho guardado." });
-      await load(page);
+      setFeedback({
+        tone: "success",
+        message: action === "publish" ? (wasPublished ? "Alterações guardadas." : "Produto publicado.") : wasPublished ? "Produto passou a rascunho: já não aparece na loja." : "Rascunho guardado.",
+      });
+      await load(page, true);
     } catch (error) {
       setModalFeedback({ tone: "error", message: getApiErrorMessage(error) || "Não foi possível guardar o produto." });
     } finally {
@@ -1977,6 +2264,10 @@ export function CatalogAdminView({ mode }: { mode: Mode }) {
 
   async function toggleProduct(product: CatalogProduct) {
     setFeedback(null);
+    if (!product.active && !product.images?.length) {
+      setFeedback({ tone: "error", message: `"${product.name}" não tem fotografias. Adiciona pelo menos uma antes de publicar.` });
+      return;
+    }
     try {
       const form = productToForm(product);
       const template = categoryTemplate(categories, form.categoryId);
@@ -1984,7 +2275,8 @@ export function CatalogAdminView({ mode }: { mode: Mode }) {
         method: "PUT",
         body: JSON.stringify(buildProductPayload({ ...form, active: !product.active }, specsToRows(product.specifications), !product.active ? "publish" : "draft", template)),
       });
-      await load(page);
+      setFeedback({ tone: "success", message: product.active ? `"${product.name}" passou a rascunho: já não aparece na loja.` : `"${product.name}" foi publicado.` });
+      await load(page, true);
     } catch (error) {
       setFeedback({ tone: "error", message: getApiErrorMessage(error) || "Não foi possível alterar o estado do produto." });
     }
@@ -2056,7 +2348,7 @@ export function CatalogAdminView({ mode }: { mode: Mode }) {
       setTaxonomyForm(emptyTaxonomyForm);
       setBrandLogoDraft(null);
       setFeedback({ tone: "success", message: mode === "categories" ? "Categoria guardada." : "Marca guardada." });
-      await load(page);
+      await load(page, true);
     } catch (error) {
       const fieldErrors = extractFieldErrors(error);
       if (Object.keys(fieldErrors).length) {
@@ -2148,7 +2440,7 @@ export function CatalogAdminView({ mode }: { mode: Mode }) {
       setPromotionForm(emptyPromotionForm);
       setPromotionImageDraft(null);
       setFeedback({ tone: "success", message: "Promoção guardada." });
-      await load(page);
+      await load(page, true);
     } catch (error) {
       setModalFeedback({ tone: "error", message: getApiErrorMessage(error) || "Não foi possível guardar a promoção." });
     } finally {
@@ -2162,7 +2454,7 @@ export function CatalogAdminView({ mode }: { mode: Mode }) {
     try {
       await adminApiFetch(`/api/admin/catalog/${endpoint}/${id}`, { method: "DELETE" });
       setFeedback({ tone: "success", message: "Registo eliminado." });
-      await load(page);
+      await load(page, true);
     } catch (error) {
       setFeedback({ tone: "error", message: getApiErrorMessage(error) || "Não foi possível eliminar." });
     }
@@ -2199,6 +2491,7 @@ export function CatalogAdminView({ mode }: { mode: Mode }) {
             totalPages={totalPages}
             onPageChange={changePage}
             onEdit={(product) => editProduct(product)}
+            onEditPhotos={(product) => editProduct(product, false, "photos")}
             onDuplicate={(product) => editProduct(product, true)}
             onToggle={(product) => void toggleProduct(product)}
             onDelete={(product) => void deleteItem("products", product.id, product.name)}
@@ -2265,11 +2558,10 @@ export function CatalogAdminView({ mode }: { mode: Mode }) {
         feedback={modalFeedback}
         onChange={setProductForm}
         onSpecsChange={setSpecRows}
-        onImagesChange={setImageDrafts}
+        onDraftsChange={setImageDrafts}
+        onImagesChange={updateProductImages}
         onSubmit={(action) => void saveProduct(action)}
-        onClose={() => {
-          if (!saving) setProductModalOpen(false);
-        }}
+        onClose={closeProductModal}
       />
 
       <CatalogCategoryModal
