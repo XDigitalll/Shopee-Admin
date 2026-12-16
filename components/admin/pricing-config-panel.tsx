@@ -8,7 +8,7 @@ import type { PricingCurrency, ShippingLocationOption, ShippingRouteOption } fro
 
 type Feedback = { tone: "success" | "error"; message: string } | null;
 
-const inputClass = "admin-input h-11 rounded-2xl px-3 py-2 text-sm";
+const inputClass = "admin-input h-11 rounded-2xl px-3! py-2! text-sm";
 
 export function PricingConfigPanel() {
   const [currencies, setCurrencies] = useState<PricingCurrency[]>([]);

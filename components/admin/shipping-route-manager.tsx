@@ -21,7 +21,7 @@ import type { PricingCurrency, ShippingLocationOption, ShippingRouteOption } fro
 type Feedback = { tone: "success" | "error"; message: string } | null;
 type RouteFilter = "all" | "active" | "inactive";
 
-const inputClass = "admin-input h-11 w-full rounded-2xl px-3 py-2 text-sm";
+const inputClass = "admin-input h-11 w-full rounded-2xl px-3! py-2! text-sm";
 // .admin-input traz um padding vertical grande que, numa caixa de 44 px, corta o texto dos <select>.
 const selectClass = `${inputClass} !py-0 leading-normal`;
 const FILTERS: { id: RouteFilter; label: string }[] = [
