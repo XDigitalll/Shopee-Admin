@@ -29,6 +29,10 @@ export const ADMIN_MODULES = [
   "adminManagement",
   "roleManagement",
   "audit",
+  // Cobrança por peso: três portas iguais às do backend (/admin/weight/**).
+  "weightBilling",
+  "weightRates",
+  "weightOrder",
 ] as const;
 
 export type AdminModule = (typeof ADMIN_MODULES)[number];
@@ -49,6 +53,9 @@ export const ROLE_ACCESS: Record<AdminRole, AdminModule[]> = {
     "adminManagement",
     "roleManagement",
     "audit",
+    "weightBilling",
+    "weightRates",
+    "weightOrder",
   ],
   ADMIN: [
     "dashboard",
@@ -62,13 +69,17 @@ export const ROLE_ACCESS: Record<AdminRole, AdminModule[]> = {
     "customers",
     "finance",
     "coupons",
+    "weightBilling",
+    "weightRates",
+    "weightOrder",
   ],
-  DELIVERY_DRIVER: ["delivery"],
-  DELIVERY_MANAGER: ["delivery"],
-  ORDER_MANAGER: ["orders", "quotes"],
+  // Estafeta: sem acesso geral ao módulo; só a vista de uma encomenda (o backend limita-a às entregas dele).
+  DELIVERY_DRIVER: ["delivery", "weightOrder"],
+  DELIVERY_MANAGER: ["delivery", "weightBilling", "weightOrder"],
+  ORDER_MANAGER: ["orders", "quotes", "weightBilling", "weightRates", "weightOrder"],
   CATALOG_MANAGER: ["products", "categories", "banners"],
-  FINANCE_MANAGER: ["payments", "finance", "coupons"],
-  CUSTOMER_SUPPORT: ["orders", "customers"],
+  FINANCE_MANAGER: ["payments", "finance", "coupons", "weightBilling", "weightRates", "weightOrder"],
+  CUSTOMER_SUPPORT: ["orders", "customers", "weightBilling", "weightOrder"],
   CRM_MANAGER: ["customers", "coupons"],
   ANALYST: ["dashboard"],
   USER: [],
@@ -176,6 +187,24 @@ export const MODULE_METADATA: Record<
     icon: "shield",
     path: "/admin/super-admin/audit",
   },
+  weightBilling: {
+    name: "Cobrança por peso",
+    description: "Consultar a cobrança por peso das encomendas (pacotes, cobranças, pagamentos).",
+    icon: "box",
+    path: "/admin/weight",
+  },
+  weightRates: {
+    name: "Tarifas por kg",
+    description: "Consultar a tarifa por kg em vigor e o histórico.",
+    icon: "wallet",
+    path: "/admin/weight/rates",
+  },
+  weightOrder: {
+    name: "Cobrança por peso (encomenda)",
+    description: "Consultar a cobrança por peso de uma encomenda; o estafeta só nas entregas atribuídas.",
+    icon: "box",
+    path: "/admin/weight",
+  },
 };
 
 export const ROUTE_ACCESS_RULES: Array<{
@@ -207,6 +236,11 @@ export const ROUTE_ACCESS_RULES: Array<{
   { pattern: /^\/admin\/super-admin\/roles$/, module: "roleManagement" },
   { pattern: /^\/admin\/super-admin\/audit$/, module: "audit" },
   { pattern: /^\/admin\/super-admin\/communications$/, module: "audit" },
+  // Cobrança por peso — as rotas específicas primeiro; qualquer outra em /admin/weight fica no módulo geral.
+  { pattern: /^\/admin\/weight$/, module: "weightBilling" },
+  { pattern: /^\/admin\/weight\/rates$/, module: "weightRates" },
+  { pattern: /^\/admin\/weight\/orders\/\d{1,18}$/, module: "weightOrder" },
+  { pattern: /^\/admin\/weight(\/.*)?$/, module: "weightBilling" },
   { pattern: /^\/admin\/login$/, module: null },
   { pattern: /^\/admin\/unauthorized$/, module: null },
 ];

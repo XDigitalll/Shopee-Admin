@@ -20,7 +20,7 @@ import {
   formatHeldFor,
   sumSelected,
   cashItemKey,
-  isDeliveryFeeItem,
+  cashKindLabel,
   splitSelection,
   transferChannelLabel,
   type CourierCashHandover,
@@ -105,7 +105,7 @@ function CashPaymentLine({
 }) {
   const reason = cashReasonFromNote(payment.note);
   const label = payment.orderCode ?? (payment.orderId ? `Encomenda #${payment.orderId}` : `Pagamento #${payment.paymentId ?? payment.receiptId}`);
-  const deliveryFee = isDeliveryFeeItem(payment);
+  const kindLabel = cashKindLabel(payment);
   const body = (
     <>
       <div className="min-w-0 flex-1">
@@ -118,9 +118,7 @@ function CashPaymentLine({
             label
           )}
         </p>
-        {deliveryFee ? (
-          <p className="mt-0.5 text-xs font-semibold text-[#1D4ED8]">Taxa de entrega (encomenda ja paga)</p>
-        ) : null}
+        {kindLabel ? <p className="mt-0.5 text-xs font-semibold text-[#1D4ED8]">{kindLabel}</p> : null}
         <p className="mt-0.5 text-xs text-[var(--color-text-secondary)]">
           Recebido {formatDateTime(payment.collectedAt)} · {formatHeldFor(payment.collectedAt)}
         </p>

@@ -13,6 +13,8 @@ import {
   cashItemKey,
   splitSelection,
   isDeliveryFeeItem,
+  isWeightChargeItem,
+  cashKindLabel,
   transferChannelLabel,
 } from "../lib/admin/courier-cash.ts";
 
@@ -64,6 +66,32 @@ describe("courier cash helpers", () => {
     assert.deepEqual(splitSelection([cod, fee], new Set(["r7"])), { paymentIds: [], receiptIds: [7] });
   });
 
+  it("labels weight-charge receipts and never assumes a receipt is a delivery fee", () => {
+    const cod = { paymentId: 7, kind: "COD", amount: 500 };
+    const fee = { paymentId: null, receiptId: 8, kind: "DELIVERY_FEE", amount: 150 };
+    const weight = { paymentId: null, receiptId: 9, kind: "WEIGHT_CHARGE", amount: 850 };
+    const unknown = { paymentId: null, receiptId: 10, amount: 90 };
+
+    assert.equal(isWeightChargeItem(weight), true);
+    assert.equal(isDeliveryFeeItem(weight), false);
+    assert.equal(cashKindLabel(weight), "Cobrança por peso");
+    assert.equal(cashKindLabel(fee), "Taxa de entrega (encomenda ja paga)");
+    assert.equal(cashKindLabel(cod), null);
+    // Recibo sem tipo indicado pelo backend: nao e classificado como taxa de entrega.
+    assert.equal(isDeliveryFeeItem(unknown), false);
+    assert.equal(cashKindLabel(unknown), null);
+
+    assert.equal(cashItemKey(weight), "r9");
+    assert.equal(sumSelected([cod, fee, weight], new Set(["p7", "r9"])), 1350);
+    assert.deepEqual(splitSelection([cod, fee, weight], new Set(["r8", "r9"])), { paymentIds: [], receiptIds: [8, 9] });
+  });
+
+  it("shows the kind label from the helper instead of a fixed delivery-fee text", () => {
+    assert.match(view, /const kindLabel = cashKindLabel\(payment\);/);
+    assert.match(view, /\{kindLabel \? <p [^>]*>\{kindLabel\}<\/p> : null\}/);
+    assert.doesNotMatch(view, /isDeliveryFeeItem/);
+  });
+
   it("extracts the cash reason written by the collection modal", () => {
     assert.equal(
       cashReasonFromNote("Pagamento em mao recebido na entrega. Nota: DELIVERY_CASH_RECEIVED (excepcao): Cliente sem rede"),
@@ -91,7 +119,8 @@ describe("courier cash: courier page", () => {
     assert.match(view, /"\/api\/admin\/delivery\/cash\/me"/);
     assert.match(view, /"\/api\/admin\/delivery\/cash\/handovers", \{\s*method: "POST"/);
     assert.match(view, /\.\.\.splitSelection\(inHand, selected\)/);
-    assert.match(view, /Taxa de entrega \(encomenda ja paga\)/);
+    // O rótulo (taxa de entrega / cobrança por peso) vem do tipo indicado pelo backend.
+    assert.match(view, /cashKindLabel\(payment\)/);
     assert.match(view, /transferReference: cleanReference/);
   });
 

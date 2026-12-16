@@ -1,0 +1,459 @@
+"use client";
+
+import { EmptyNote, Fact, Section, StatusPill, dateTime, money } from "@/components/admin/billing/ui";
+import { AdminBanner } from "@/components/admin/feedback-state";
+import {
+  WeightBackLink,
+  WeightFileButton,
+  WeightLoadError,
+  WeightLoading,
+  WeightPill,
+  text,
+  useWeightResource,
+} from "@/components/admin/weight/weight-common";
+import { useAdminAuth } from "@/hooks/useAdminAuth";
+import { humanizeOrderStatus } from "@/lib/admin/format";
+import { hasPermission } from "@/lib/admin/permissions";
+import {
+  formatKg,
+  operationLabel,
+  signedDifference,
+  weightOrderPath,
+  weightStatus,
+  type WeightOrderView as OrderView,
+} from "@/lib/admin/weight-billing";
+
+const DENIED =
+  "Não tem acesso a esta encomenda, ou ela não existe ou não usa a cobrança por peso. Confirme o número da encomenda.";
+
+function packages(numbers: Array<number | null>) {
+  const known = numbers.filter((value): value is number => value !== null);
+  return known.length ? known.map((value) => `#${value}`).join(", ") : "--";
+}
+
+/** Detalhe da cobrança por peso de uma encomenda (só leitura). Cada secção só aparece se o backend a enviou. */
+export function WeightOrderView({ orderId }: { orderId: string }) {
+  const { profile } = useAdminAuth();
+  const { data, error, loading, reload } = useWeightResource<OrderView>(weightOrderPath(orderId));
+  const canSeeModule = hasPermission(profile, "weightBilling");
+
+  return (
+    <div className="space-y-6">
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          {canSeeModule ? <WeightBackLink /> : null}
+          <h1 className="mt-1 font-[family-name:var(--font-sora)] text-2xl font-semibold text-[var(--color-text-primary)]">
+            Cobrança por peso {data?.orderCode ? `· ${data.orderCode}` : `· encomenda ${orderId}`}
+          </h1>
+          <p className="mt-1 text-sm text-[var(--color-text-secondary)]">Consulta. As operações chegam nas próximas fases.</p>
+        </div>
+      </header>
+
+      {loading && !data ? <WeightLoading message="A obter a cobrança por peso desta encomenda." /> : null}
+      {error && !data ? <WeightLoadError error={error} onRetry={reload} deniedMessage={DENIED} /> : null}
+      {data ? <Body view={data} /> : null}
+    </div>
+  );
+}
+
+function Body({ view }: { view: OrderView }) {
+  return (
+    <>
+      <Section title="Resumo">
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <Fact label="Encomenda">{text(view.orderCode ?? view.orderId)}</Fact>
+          {view.packageCount !== null ? <Fact label="Pacotes">{view.packageCount}</Fact> : null}
+          {view.packagesAwaitingPickup !== null ? <Fact label="Por levantar">{view.packagesAwaitingPickup}</Fact> : null}
+          {view.totalWeightKg !== null ? <Fact label="Peso total">{formatKg(view.totalWeightKg)}</Fact> : null}
+          {view.amountDueOnDelivery !== null ? <Fact label="A receber na entrega">{money(view.amountDueOnDelivery)}</Fact> : null}
+        </div>
+      </Section>
+
+      <OperationsSection view={view} />
+      {view.delivery ? <DeliverySection view={view} /> : null}
+      {view.packages ? <PackagesSection view={view} /> : null}
+      {view.minimum ? <MinimumSection view={view} /> : null}
+      {view.charges ? <ChargesSection view={view} /> : null}
+      {view.payments ? <PaymentsSection view={view} /> : null}
+      {view.pickups ? <PickupsSection view={view} /> : null}
+      {view.waivers ? <WaiversSection view={view} /> : null}
+      {view.requests ? <RequestsSection view={view} /> : null}
+      {view.finance ? <FinanceSection view={view} /> : null}
+    </>
+  );
+}
+
+function OperationsSection({ view }: { view: OrderView }) {
+  const operations = view.allowedOperations ?? [];
+  return (
+    <Section
+      title="O que pode fazer"
+      description="Segundo as permissões do seu cargo. O estado da encomenda é verificado pelo sistema em cada operação."
+    >
+      {operations.length === 0 ? (
+        <EmptyNote>O seu cargo só consulta esta encomenda.</EmptyNote>
+      ) : (
+        <>
+          <ul className="grid gap-2 sm:grid-cols-2">
+            {operations.map((operation) => (
+              <li
+                key={operation.operation}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--color-border)] px-3 py-2 text-sm"
+              >
+                <span className="text-[var(--color-text-primary)]">{operationLabel(operation)}</span>
+                {operation.exceptional ? <StatusPill status={null} label="Intervenção excepcional" tone="warning" /> : null}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-3 text-xs text-[var(--color-text-secondary)]">
+            Os botões destas operações ficam disponíveis nas próximas fases. Uma intervenção excepcional do SUPER_ADMIN fica
+            registada na auditoria.
+          </p>
+        </>
+      )}
+    </Section>
+  );
+}
+
+function DeliverySection({ view }: { view: OrderView }) {
+  const delivery = view.delivery!;
+  return (
+    <Section title="Entrega">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {delivery.orderStatus !== null ? <Fact label="Estado da encomenda">{humanizeOrderStatus(delivery.orderStatus)}</Fact> : null}
+        {delivery.assignedDriverName !== null ? <Fact label="Estafeta">{text(delivery.assignedDriverName)}</Fact> : null}
+        {delivery.recipientName !== null ? <Fact label="Destinatário">{text(delivery.recipientName)}</Fact> : null}
+        {delivery.phone !== null ? <Fact label="Telefone">{text(delivery.phone)}</Fact> : null}
+        {delivery.address !== null ? <Fact label="Morada">{text(delivery.address)}</Fact> : null}
+      </div>
+    </Section>
+  );
+}
+
+function PackagesSection({ view }: { view: OrderView }) {
+  const list = view.packages!;
+  return (
+    <Section title="Pacotes">
+      {list.length === 0 ? (
+        <EmptyNote>Ainda não há pacotes registados nesta encomenda.</EmptyNote>
+      ) : (
+        <div className="space-y-3">
+          {list.map((pkg) => (
+            <article key={pkg.id} className="rounded-2xl border border-[var(--color-border)] p-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="font-semibold text-[var(--color-text-primary)]">Pacote #{pkg.packageNo}</p>
+                {pkg.physicalStatus ? <WeightPill group="physical" code={pkg.physicalStatus} /> : null}
+                {pkg.billingStatus ? <WeightPill group="billing" code={pkg.billingStatus} /> : null}
+                {pkg.pickupStatus ? <WeightPill group="pickup" code={pkg.pickupStatus} /> : null}
+                {pkg.readyForPickup ? <StatusPill status={null} label="Pronto a levantar" tone="success" /> : null}
+                {pkg.correctionPending ? <StatusPill status={null} label="Correcção pendente" tone="warning" /> : null}
+              </div>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {pkg.weightKg !== null ? <Fact label="Peso">{formatKg(pkg.weightKg)}</Fact> : null}
+                {pkg.ratePerKg !== null ? <Fact label="Tarifa">{money(pkg.ratePerKg)} / kg</Fact> : null}
+                {pkg.amountMzn !== null ? <Fact label="Valor">{money(pkg.amountMzn)}</Fact> : null}
+                {pkg.receivedAt !== null ? <Fact label="Recebido em">{dateTime(pkg.receivedAt)}</Fact> : null}
+                {pkg.trackingCode !== null ? <Fact label="Seguimento">{text(pkg.trackingCode)}</Fact> : null}
+                {pkg.carrier !== null ? <Fact label="Transportadora">{text(pkg.carrier)}</Fact> : null}
+              </div>
+              {pkg.photos ? (
+                <div className="mt-3 flex flex-wrap items-start gap-2">
+                  <WeightFileButton target={{ kind: "scale", packageId: pkg.id }} label="Fotografia da balança" />
+                  {pkg.photos.map((photo) => (
+                    <WeightFileButton
+                      key={photo.id}
+                      target={{ kind: "photo", photoId: photo.id }}
+                      label={`${weightStatus("photo", photo.kind).label} · ${dateTime(photo.uploadedAt)}`}
+                    />
+                  ))}
+                </div>
+              ) : null}
+            </article>
+          ))}
+        </div>
+      )}
+    </Section>
+  );
+}
+
+function MinimumSection({ view }: { view: OrderView }) {
+  const minimum = view.minimum!;
+  return (
+    <Section title="Taxa mínima">
+      <div className="grid gap-4 sm:grid-cols-3">
+        <Fact label="Valor mínimo">{money(minimum.minimumAmountMzn)}</Fact>
+        <Fact label="Peso de referência">{formatKg(minimum.referenceWeightKg)}</Fact>
+        <Fact label="Acerto em falta">{money(minimum.topUpDueMzn)}</Fact>
+      </div>
+    </Section>
+  );
+}
+
+function ChargesSection({ view }: { view: OrderView }) {
+  const list = view.charges!;
+  return (
+    <Section title="Cobranças">
+      {list.length === 0 ? (
+        <EmptyNote>Ainda não há cobranças nesta encomenda.</EmptyNote>
+      ) : (
+        <div className="space-y-3">
+          {list.map((charge) => (
+            <article key={charge.id} className="rounded-2xl border border-[var(--color-border)] p-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="font-semibold text-[var(--color-text-primary)]">Cobrança {charge.chargeNo}</p>
+                <WeightPill group="charge" code={charge.status} />
+                {charge.origin ? <WeightPill group="origin" code={charge.origin} /> : null}
+              </div>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {charge.totalAmountMzn !== null ? <Fact label="Total">{money(charge.totalAmountMzn)}</Fact> : null}
+                {charge.packagesAmountMzn !== null ? <Fact label="Pacotes">{money(charge.packagesAmountMzn)}</Fact> : null}
+                {charge.minimumTopUpMzn !== null ? <Fact label="Acerto mínimo">{money(charge.minimumTopUpMzn)}</Fact> : null}
+                <Fact label="Criada em">{dateTime(charge.createdAt)}</Fact>
+                {charge.paidAt ? <Fact label="Paga em">{dateTime(charge.paidAt)}</Fact> : null}
+                {charge.cancelledAt ? <Fact label="Cancelada em">{dateTime(charge.cancelledAt)}</Fact> : null}
+                {charge.createdBy !== null ? <Fact label="Criada por">{text(charge.createdBy)}</Fact> : null}
+                {charge.cancelledBy !== null ? <Fact label="Cancelada por">{text(charge.cancelledBy)}</Fact> : null}
+                {charge.cancelReason !== null ? <Fact label="Motivo do cancelamento">{text(charge.cancelReason)}</Fact> : null}
+              </div>
+              {charge.items && charge.items.length > 0 ? (
+                <div className="mt-3 overflow-x-auto">
+                  <table className="w-full min-w-[480px] text-left text-sm">
+                    <thead className="text-xs uppercase text-[var(--color-text-secondary)]">
+                      <tr>
+                        <th className="py-1 pr-3">Linha</th>
+                        <th className="py-1 pr-3">Pacote</th>
+                        <th className="py-1 pr-3">Peso</th>
+                        <th className="py-1 pr-3">Tarifa</th>
+                        <th className="py-1 pr-3">Valor</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {charge.items.map((item, index) => (
+                        <tr key={index} className={item.active ? "" : "opacity-50 line-through"}>
+                          <td className="py-1 pr-3">{weightStatus("item", item.type).label}</td>
+                          <td className="py-1 pr-3">{item.packageNo !== null ? `#${item.packageNo}` : "--"}</td>
+                          <td className="py-1 pr-3">{item.weightKg !== null ? formatKg(item.weightKg) : "--"}</td>
+                          <td className="py-1 pr-3">{item.ratePerKg !== null ? money(item.ratePerKg) : "--"}</td>
+                          <td className="py-1 pr-3">{money(item.amountMzn)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+            </article>
+          ))}
+        </div>
+      )}
+    </Section>
+  );
+}
+
+function PaymentsSection({ view }: { view: OrderView }) {
+  const list = view.payments!;
+  return (
+    <Section title="Pagamentos">
+      {list.length === 0 ? (
+        <EmptyNote>Sem pagamentos registados.</EmptyNote>
+      ) : (
+        <div className="space-y-3">
+          {list.map((payment) => (
+            <article key={payment.id} className="rounded-2xl border border-[var(--color-border)] p-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <WeightPill group="method" code={payment.method} />
+                <WeightPill group="payment" code={payment.status} />
+              </div>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <Fact label="Enviado em">{dateTime(payment.submittedAt)}</Fact>
+                {payment.expectedAmountMzn !== null ? <Fact label="Esperado">{money(payment.expectedAmountMzn)}</Fact> : null}
+                {payment.declaredAmountMzn !== null ? <Fact label="Declarado">{money(payment.declaredAmountMzn)}</Fact> : null}
+                {payment.receivedAmountMzn !== null ? <Fact label="Recebido">{money(payment.receivedAmountMzn)}</Fact> : null}
+                {payment.transactionReference !== null ? <Fact label="Referência">{text(payment.transactionReference)}</Fact> : null}
+                {payment.cashHolder !== null ? <Fact label="Dinheiro com">{text(payment.cashHolder)}</Fact> : null}
+                {payment.reviewedBy !== null ? <Fact label="Revisto por">{text(payment.reviewedBy)}</Fact> : null}
+                {payment.reviewedAt !== null ? <Fact label="Revisto em">{dateTime(payment.reviewedAt)}</Fact> : null}
+                {payment.reviewNote !== null ? <Fact label="Nota">{text(payment.reviewNote)}</Fact> : null}
+              </div>
+              {payment.proofFileAvailable ? (
+                <div className="mt-3">
+                  <WeightFileButton target={{ kind: "proof", paymentId: payment.id }} label="Ver comprovativo" />
+                </div>
+              ) : null}
+            </article>
+          ))}
+        </div>
+      )}
+    </Section>
+  );
+}
+
+function PickupsSection({ view }: { view: OrderView }) {
+  const list = view.pickups!;
+  return (
+    <Section title="Levantamentos">
+      {list.length === 0 ? (
+        <EmptyNote>Ainda não houve levantamentos.</EmptyNote>
+      ) : (
+        <ul className="space-y-2 text-sm">
+          {list.map((pickup) => (
+            <li key={pickup.id} className="rounded-2xl border border-[var(--color-border)] px-3 py-2">
+              <span className="font-semibold">{dateTime(pickup.pickedUpAt)}</span> · {text(pickup.recipientName)} ·{" "}
+              {text(pickup.packageCount)} pacote(s)
+              {pickup.handedOverBy !== null ? <> · entregue por {text(pickup.handedOverBy)}</> : null}
+              {pickup.exceptional ? (
+                <span className="ml-2">
+                  <StatusPill status={null} label="Excepção" tone="warning" />
+                  {pickup.exceptionReason ? <> {pickup.exceptionReason}</> : null}
+                  {pickup.exceptionAuthorizedBy ? <> (autorizada por {pickup.exceptionAuthorizedBy})</> : null}
+                </span>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
+    </Section>
+  );
+}
+
+function WaiversSection({ view }: { view: OrderView }) {
+  const list = view.waivers!;
+  return (
+    <Section title="Dispensas de pagamento">
+      {list.length === 0 ? (
+        <EmptyNote>Sem pedidos de dispensa.</EmptyNote>
+      ) : (
+        <div className="space-y-3">
+          {list.map((waiver) => (
+            <article key={waiver.id} className="rounded-2xl border border-[var(--color-border)] p-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <WeightPill group="waiver" code={waiver.status} />
+                <span className="text-sm text-[var(--color-text-secondary)]">Pacotes {packages(waiver.packageNos)}</span>
+              </div>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <Fact label="Valor">{money(waiver.totalAmountMzn)}</Fact>
+                <Fact label="Pedida por">{text(waiver.requestedBy)}</Fact>
+                <Fact label="Pedida em">{dateTime(waiver.requestedAt)}</Fact>
+                {waiver.decidedAt ? <Fact label="Decidida em">{dateTime(waiver.decidedAt)}</Fact> : null}
+                {waiver.decidedBy !== null ? <Fact label="Decidida por">{text(waiver.decidedBy)}</Fact> : null}
+                <Fact label="Justificação">{text(waiver.justification)}</Fact>
+                {waiver.decisionNote !== null ? <Fact label="Nota da decisão">{text(waiver.decisionNote)}</Fact> : null}
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+    </Section>
+  );
+}
+
+function RequestsSection({ view }: { view: OrderView }) {
+  const list = view.requests!;
+  return (
+    <Section title="Pedidos do cliente">
+      {list.length === 0 ? (
+        <EmptyNote>Sem pedidos.</EmptyNote>
+      ) : (
+        <div className="space-y-3">
+          {list.map((request) => (
+            <article key={request.id} className="rounded-2xl border border-[var(--color-border)] p-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="font-semibold">{weightStatus("requestKind", request.kind).label}</p>
+                <WeightPill group="request" code={request.status} />
+                <WeightPill group="channel" code={request.channel} />
+              </div>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <Fact label="Pacotes">{packages(request.packageNos)}</Fact>
+                <Fact label="Criado em">{dateTime(request.createdAt)}</Fact>
+                {request.decidedAt ? <Fact label="Decidido em">{dateTime(request.decidedAt)}</Fact> : null}
+                {request.decidedByLabel ? <Fact label="Decidido por">{text(request.decidedByLabel)}</Fact> : null}
+                {request.reason ? <Fact label="Motivo">{request.reason}</Fact> : null}
+                {request.outcomeNote ? <Fact label="Resultado">{request.outcomeNote}</Fact> : null}
+                {request.registeredBy !== null ? <Fact label="Registado por">{text(request.registeredBy)}</Fact> : null}
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+    </Section>
+  );
+}
+
+function FinanceSection({ view }: { view: OrderView }) {
+  const finance = view.finance!;
+  const position = finance.position;
+  const direction = signedDifference(position.differenceMzn);
+  return (
+    <Section title="Finanças (interno)" description="Posição da encomenda, revisões de diferenças e correcções de peso.">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Fact label="Peso contado">{formatKg(position.countedWeightKg)}</Fact>
+        <Fact label="Valor dos pacotes">{money(position.countedPackagesMzn)}</Fact>
+        <Fact label="Acerto mínimo exigido">{money(position.requiredTopUpMzn)}</Fact>
+        <Fact label="Acerto mínimo em falta">{money(position.topUpDueMzn)}</Fact>
+        <Fact label="Acerto já cobrado">{money(position.chargedTopUpMzn)}</Fact>
+        <Fact label="Total esperado">{money(position.expectedTotalMzn)}</Fact>
+        <Fact label="Total coberto">{money(position.coveredTotalMzn)}</Fact>
+        <Fact label="Diferença">
+          {money(position.differenceMzn)}
+          {direction === "positive" ? " (falta cobrar)" : direction === "negative" ? " (a devolver)" : ""}
+        </Fact>
+      </div>
+
+      <h3 className="mt-6 text-sm font-semibold text-[var(--color-text-primary)]">Revisões de diferenças</h3>
+      {finance.reviews.length === 0 ? (
+        <div className="mt-2">
+          <EmptyNote>Sem revisões.</EmptyNote>
+        </div>
+      ) : (
+        <ul className="mt-2 space-y-2 text-sm">
+          {finance.reviews.map((review) => (
+            <li key={review.id} className="rounded-2xl border border-[var(--color-border)] px-3 py-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <WeightPill group="review" code={review.status} />
+                {review.decision ? <WeightPill group="decision" code={review.decision} /> : null}
+                <span>Diferença {money(review.differenceMzn)}</span>
+                <span className="text-[var(--color-text-secondary)]">· {dateTime(review.createdAt)}</span>
+              </div>
+              <p className="mt-1 text-[var(--color-text-secondary)]">
+                {text(review.triggerReason)} · causada por {text(review.triggeredBy)}
+                {review.decidedBy ? ` · decidida por ${review.decidedBy} em ${dateTime(review.decidedAt)}` : ""}
+                {review.decisionNote ? ` · ${review.decisionNote}` : ""}
+              </p>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <h3 className="mt-6 text-sm font-semibold text-[var(--color-text-primary)]">Correcções de peso</h3>
+      {finance.corrections.length === 0 ? (
+        <div className="mt-2">
+          <EmptyNote>Sem correcções.</EmptyNote>
+        </div>
+      ) : (
+        <ul className="mt-2 space-y-2 text-sm">
+          {finance.corrections.map((correction) => (
+            <li key={correction.id} className="rounded-2xl border border-[var(--color-border)] px-3 py-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold">Pacote {correction.packageNo !== null ? `#${correction.packageNo}` : "--"}</span>
+                <WeightPill group="correction" code={correction.status} />
+                <span>
+                  {formatKg(correction.oldWeightKg)} → {formatKg(correction.newWeightKg)} · diferença {money(correction.differenceMzn)}
+                </span>
+                {correction.photoId !== null ? (
+                  <WeightFileButton target={{ kind: "photo", photoId: correction.photoId }} label="Fotografia da correcção" />
+                ) : null}
+              </div>
+              <p className="mt-1 text-[var(--color-text-secondary)]">
+                {text(correction.reason)} · pedida por {text(correction.requestedBy)} em {dateTime(correction.requestedAt)}
+                {correction.reviewedBy ? ` · revista por ${correction.reviewedBy}` : ""}
+                {correction.reviewNote ? ` · ${correction.reviewNote}` : ""}
+              </p>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="mt-4">
+        <AdminBanner message="Decisões e aprovações financeiras chegam numa fase seguinte. Aqui é só consulta." />
+      </div>
+    </Section>
+  );
+}
