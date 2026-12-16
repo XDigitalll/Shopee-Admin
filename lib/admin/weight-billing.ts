@@ -1,0 +1,474 @@
+// Cobrança por peso — tipos das respostas REAIS do backend e etiquetas para o painel.
+//
+// Fonte dos tipos (backend, ramo feat/cobranca-por-peso, fase 0):
+//   WeightBillingQueryService.WeightOrderView e registos internos (PackageView, ChargeView, ...),
+//   WeightBillingQueryService.RatesView / RateView, WeightBillingAccess.AllowedOperation,
+//   WeightSettlementService.Position e FinanceEvidenceAccess.Link.
+// O Jackson usa os nomes dos componentes dos registos (camelCase), datas LocalDateTime em ISO sem fuso
+// ("2026-12-16T18:52:59.724") e BigDecimal como número JSON.
+//
+// Regra do backend: um campo a null = o cargo de quem pergunta não o pode ver. O painel nunca deduz dados em falta.
+
+import type { Money } from "./billing";
+
+// ───────────────────────────── estados (enums do backend) ─────────────────────────────
+
+export type PackagePhysicalStatus = "RECEIVED" | "VOIDED";
+export type PackageBillingStatus = "UNBILLED" | "IN_CHARGE" | "PAID" | "PAYMENT_WAIVED";
+export type PackagePickupStatus = "AWAITING_PICKUP" | "PICKED_UP";
+export type PackagePhotoKind = "ORIGINAL" | "CORRECTION";
+export type WeightChargeStatus = "AWAITING_PAYMENT" | "PAYMENT_SUBMITTED" | "PAID" | "CANCELLED";
+export type WeightChargeItemType = "PACKAGE" | "MINIMUM_TOP_UP";
+export type WeightChargeOrigin = "FINANCE" | "CUSTOMER_REQUEST";
+export type WeightPaymentMethod = "BANK_TRANSFER" | "COUNTER" | "COURIER";
+export type WeightPaymentStatus = "SUBMITTED" | "CONFIRMED" | "REJECTED";
+export type WaiverStatus = "PENDING" | "AUTHORIZED" | "REJECTED";
+export type ChargeRequestKind = "CREATE_CHARGE" | "CANCEL_CHARGE";
+export type ChargeRequestChannel = "CUSTOMER" | "COUNTER";
+export type ChargeRequestStatus = "EXECUTED" | "REJECTED" | "PENDING_FINANCE";
+export type SettlementReviewStatus = "PENDING" | "DECIDED" | "SUPERSEDED";
+export type SettlementDecision = "REFUND" | "EXTRA_CHARGE" | "ABSORB";
+export type WeightCorrectionStatus = "PENDING_APPROVAL" | "APPROVED" | "REJECTED";
+
+/** WeightOperation do backend (a matriz de escrita). SWITCH_WEIGHT_BILLING e DEFINE_RATE nunca vêm na lista da encomenda. */
+export type WeightOperation =
+  | "SWITCH_WEIGHT_BILLING"
+  | "DEFINE_RATE"
+  | "SET_MINIMUM"
+  | "REVIEW_WEIGHT_CORRECTION"
+  | "DECIDE_SETTLEMENT"
+  | "REVIEW_TRANSFER"
+  | "RECORD_COUNTER_PAYMENT"
+  | "MANAGE_CHARGES"
+  | "AUTHORIZE_PAYMENT_WAIVER"
+  | "RECEIVE_PACKAGE"
+  | "CORRECT_WEIGHT"
+  | "VOID_PACKAGE"
+  | "DECLARE_ALL_RECEIVED"
+  | "REOPEN_RECEPTION"
+  | "HAND_OVER_PACKAGES"
+  | "REQUEST_PAYMENT_WAIVER"
+  | "REGISTER_CHARGE_REQUEST"
+  | "RECORD_COURIER_PAYMENT";
+
+/** OrderStatus do backend (conjunto grande, partilhado com as encomendas): mantido como texto. */
+export type OrderStatusCode = string;
+
+// ───────────────────────────── vista da encomenda ─────────────────────────────
+
+export type WeightPhotoView = { id: number; kind: PackagePhotoKind; uploadedAt: string | null };
+
+export type WeightPackageView = {
+  id: number;
+  packageNo: number;
+  physicalStatus: PackagePhysicalStatus | null;
+  billingStatus: PackageBillingStatus | null;
+  pickupStatus: PackagePickupStatus | null;
+  readyForPickup: boolean | null;
+  trackingCode: string | null;
+  carrier: string | null;
+  receivedAt: string | null;
+  correctionPending: boolean | null;
+  weightKg: Money;
+  ratePerKg: Money;
+  amountMzn: Money;
+  photos: WeightPhotoView[] | null;
+};
+
+export type WeightMinimumView = { minimumAmountMzn: Money; referenceWeightKg: Money; topUpDueMzn: Money };
+
+export type WeightChargeItemView = {
+  type: WeightChargeItemType;
+  packageNo: number | null;
+  weightKg: Money;
+  ratePerKg: Money;
+  amountMzn: Money;
+  active: boolean;
+};
+
+export type WeightChargeView = {
+  id: number;
+  chargeNo: number;
+  status: WeightChargeStatus;
+  createdAt: string | null;
+  paidAt: string | null;
+  cancelledAt: string | null;
+  totalAmountMzn: Money;
+  packagesAmountMzn: Money;
+  minimumTopUpMzn: Money;
+  items: WeightChargeItemView[] | null;
+  origin: WeightChargeOrigin | null;
+  createdBy: string | null;
+  cancelledBy: string | null;
+  cancelReason: string | null;
+};
+
+export type WeightPaymentView = {
+  id: number;
+  chargeId: number;
+  method: WeightPaymentMethod;
+  status: WeightPaymentStatus;
+  submittedAt: string | null;
+  expectedAmountMzn: Money;
+  declaredAmountMzn: Money;
+  receivedAmountMzn: Money;
+  transactionReference: string | null;
+  cashHolder: string | null;
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  reviewNote: string | null;
+  /** null = não pode abrir comprovativos; false = não há ficheiro. */
+  proofFileAvailable: boolean | null;
+};
+
+export type WeightPickupView = {
+  id: number;
+  pickedUpAt: string | null;
+  recipientName: string | null;
+  packageCount: number | null;
+  handedOverBy: string | null;
+  exceptional: boolean | null;
+  exceptionAuthorizedBy: string | null;
+  exceptionReason: string | null;
+};
+
+export type WeightDeliveryView = {
+  orderStatus: OrderStatusCode | null;
+  assignedDriverName: string | null;
+  address: string | null;
+  phone: string | null;
+  recipientName: string | null;
+};
+
+export type WeightWaiverView = {
+  id: number;
+  status: WaiverStatus;
+  packageNos: Array<number | null>;
+  totalAmountMzn: Money;
+  justification: string | null;
+  requestedBy: string | null;
+  requestedAt: string | null;
+  decidedAt: string | null;
+  decidedBy: string | null;
+  decisionNote: string | null;
+};
+
+export type WeightRequestView = {
+  id: number;
+  kind: ChargeRequestKind;
+  channel: ChargeRequestChannel;
+  status: ChargeRequestStatus;
+  packageNos: Array<number | null>;
+  targetChargeId: number | null;
+  reason: string | null;
+  outcomeNote: string | null;
+  createdAt: string | null;
+  decidedAt: string | null;
+  /** "Sistema" ou "Financas" (texto do backend). */
+  decidedByLabel: string | null;
+  registeredBy: string | null;
+  decidedBy: string | null;
+};
+
+export type WeightSettlementPosition = {
+  countedWeightKg: Money;
+  countedPackagesMzn: Money;
+  requiredTopUpMzn: Money;
+  topUpDueMzn: Money;
+  chargedTopUpMzn: Money;
+  expectedTotalMzn: Money;
+  coveredTotalMzn: Money;
+  differenceMzn: Money;
+};
+
+export type WeightReviewView = {
+  id: number;
+  status: SettlementReviewStatus;
+  expectedTotalMzn: Money;
+  coveredTotalMzn: Money;
+  differenceMzn: Money;
+  triggerReason: string | null;
+  triggeredBy: string | null;
+  createdAt: string | null;
+  decision: SettlementDecision | null;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  decisionNote: string | null;
+  supersededAt: string | null;
+};
+
+export type WeightCorrectionView = {
+  id: number;
+  packageId: number;
+  packageNo: number | null;
+  status: WeightCorrectionStatus;
+  oldWeightKg: Money;
+  newWeightKg: Money;
+  ratePerKg: Money;
+  oldAmountMzn: Money;
+  newAmountMzn: Money;
+  differenceMzn: Money;
+  reason: string | null;
+  newPhotoAttached: boolean;
+  /** Fotografia exacta desta correcção (abre por /photos/{id}/url); null se não houve fotografia nova. */
+  photoId: number | null;
+  requestedBy: string | null;
+  requestedAt: string | null;
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  reviewNote: string | null;
+};
+
+export type WeightFinanceView = {
+  position: WeightSettlementPosition;
+  reviews: WeightReviewView[];
+  corrections: WeightCorrectionView[];
+};
+
+export type WeightAllowedOperation = { operation: WeightOperation; label: string; exceptional: boolean };
+
+export type WeightOrderView = {
+  orderId: number;
+  orderCode: string | null;
+  packageCount: number | null;
+  packagesAwaitingPickup: number | null;
+  totalWeightKg: Money;
+  packages: WeightPackageView[] | null;
+  minimum: WeightMinimumView | null;
+  charges: WeightChargeView[] | null;
+  amountDueOnDelivery: Money;
+  payments: WeightPaymentView[] | null;
+  pickups: WeightPickupView[] | null;
+  /** Só o cliente o vê: no painel vem sempre a null. */
+  pickupCode: string | null;
+  delivery: WeightDeliveryView | null;
+  waivers: WeightWaiverView[] | null;
+  requests: WeightRequestView[] | null;
+  finance: WeightFinanceView | null;
+  allowedOperations: WeightAllowedOperation[];
+};
+
+// ───────────────────────────── tarifas e ligações ─────────────────────────────
+
+export type WeightRateView = {
+  id: number;
+  ratePerKg: Money;
+  currency: string | null;
+  effectiveFrom: string | null;
+  /** Interna das Finanças: só FINANCE_MANAGER e SUPER_ADMIN a recebem. */
+  note: string | null;
+  /** Interno das Finanças: só FINANCE_MANAGER e SUPER_ADMIN o recebem. */
+  createdBy: string | null;
+  createdAt: string | null;
+  superAdminIntervention: boolean;
+};
+
+export type WeightRatesView = {
+  current: WeightRateView | null;
+  history: WeightRateView[];
+  canDefine: boolean;
+  defineIsExceptional: boolean;
+};
+
+/** FinanceEvidenceAccess.Link: ligação assinada temporária. */
+export type WeightEvidenceLink = { url: string; expiresInSeconds: number };
+
+// ───────────────────────────── caminhos no BFF ─────────────────────────────
+
+export const WEIGHT_API = "/api/admin/weight";
+
+const ID = /^\d{1,18}$/;
+
+export function isWeightId(value: unknown): value is string | number {
+  return (typeof value === "number" && Number.isSafeInteger(value) && value > 0) || (typeof value === "string" && ID.test(value));
+}
+
+function idOrThrow(value: string | number) {
+  if (!isWeightId(value)) throw new Error("Identificador invalido.");
+  return String(value);
+}
+
+export function weightOrderPath(orderId: string | number) {
+  return `${WEIGHT_API}/orders/${idOrThrow(orderId)}`;
+}
+
+export function weightRatesPath() {
+  return `${WEIGHT_API}/rates`;
+}
+
+/**
+ * Ligações a ficheiros privados. O parâmetro "_" muda a cada pedido para nunca reutilizar uma ligação guardada na
+ * cache curta do adminApiFetch (o BFF não o encaminha ao backend).
+ */
+export function weightFilePath(
+  target: { kind: "scale"; packageId: string | number } | { kind: "photo"; photoId: string | number } | { kind: "proof"; paymentId: string | number },
+  now = Date.now()
+) {
+  const base =
+    target.kind === "scale"
+      ? `packages/${idOrThrow(target.packageId)}/scale-photo-url`
+      : target.kind === "photo"
+        ? `photos/${idOrThrow(target.photoId)}/url`
+        : `payments/${idOrThrow(target.paymentId)}/proof-url`;
+  return `${WEIGHT_API}/${base}?_=${now}`;
+}
+
+/** Caminho da página de detalhe (painel). */
+export function weightOrderPagePath(orderId: string | number) {
+  return `/admin/weight/orders/${idOrThrow(orderId)}`;
+}
+
+// ───────────────────────────── etiquetas ─────────────────────────────
+
+export type WeightTone = "neutral" | "info" | "success" | "warning" | "danger";
+type Meta = { label: string; tone: WeightTone };
+
+const STATUS: Record<string, Record<string, Meta>> = {
+  physical: {
+    RECEIVED: { label: "Recebido", tone: "success" },
+    VOIDED: { label: "Anulado", tone: "neutral" },
+  },
+  billing: {
+    UNBILLED: { label: "Por cobrar", tone: "neutral" },
+    IN_CHARGE: { label: "Em cobrança", tone: "info" },
+    PAID: { label: "Pago", tone: "success" },
+    PAYMENT_WAIVED: { label: "Pagamento dispensado", tone: "warning" },
+  },
+  pickup: {
+    AWAITING_PICKUP: { label: "Por levantar", tone: "info" },
+    PICKED_UP: { label: "Levantado", tone: "success" },
+  },
+  photo: {
+    ORIGINAL: { label: "Original", tone: "neutral" },
+    CORRECTION: { label: "Correcção", tone: "warning" },
+  },
+  charge: {
+    AWAITING_PAYMENT: { label: "A aguardar pagamento", tone: "warning" },
+    PAYMENT_SUBMITTED: { label: "Comprovativo em análise", tone: "info" },
+    PAID: { label: "Paga", tone: "success" },
+    CANCELLED: { label: "Cancelada", tone: "neutral" },
+  },
+  item: {
+    PACKAGE: { label: "Pacote", tone: "neutral" },
+    MINIMUM_TOP_UP: { label: "Acerto da taxa mínima", tone: "neutral" },
+  },
+  origin: {
+    FINANCE: { label: "Finanças", tone: "neutral" },
+    CUSTOMER_REQUEST: { label: "Pedido do cliente", tone: "neutral" },
+  },
+  method: {
+    BANK_TRANSFER: { label: "Transferência", tone: "neutral" },
+    COUNTER: { label: "Balcão", tone: "neutral" },
+    COURIER: { label: "Dinheiro ao estafeta", tone: "neutral" },
+  },
+  payment: {
+    SUBMITTED: { label: "Em análise", tone: "info" },
+    CONFIRMED: { label: "Confirmado", tone: "success" },
+    REJECTED: { label: "Rejeitado", tone: "danger" },
+  },
+  waiver: {
+    PENDING: { label: "Pendente", tone: "warning" },
+    AUTHORIZED: { label: "Autorizada", tone: "success" },
+    REJECTED: { label: "Rejeitada", tone: "danger" },
+  },
+  requestKind: {
+    CREATE_CHARGE: { label: "Pedido de cobrança", tone: "neutral" },
+    CANCEL_CHARGE: { label: "Pedido de cancelamento", tone: "neutral" },
+  },
+  channel: {
+    CUSTOMER: { label: "Cliente", tone: "neutral" },
+    COUNTER: { label: "Balcão", tone: "neutral" },
+  },
+  request: {
+    EXECUTED: { label: "Executado", tone: "success" },
+    REJECTED: { label: "Rejeitado", tone: "danger" },
+    PENDING_FINANCE: { label: "À espera das Finanças", tone: "warning" },
+  },
+  review: {
+    PENDING: { label: "Por decidir", tone: "warning" },
+    DECIDED: { label: "Decidida", tone: "success" },
+    SUPERSEDED: { label: "Substituída", tone: "neutral" },
+  },
+  decision: {
+    REFUND: { label: "Devolver ao cliente", tone: "neutral" },
+    EXTRA_CHARGE: { label: "Cobrar a diferença", tone: "neutral" },
+    ABSORB: { label: "Absorver", tone: "neutral" },
+  },
+  correction: {
+    PENDING_APPROVAL: { label: "À espera das Finanças", tone: "warning" },
+    APPROVED: { label: "Aprovada", tone: "success" },
+    REJECTED: { label: "Rejeitada", tone: "danger" },
+  },
+};
+
+export type WeightStatusGroup = keyof typeof STATUS;
+
+/** Etiqueta e tom de um estado; um código desconhecido aparece tal como veio (nunca é escondido). */
+export function weightStatus(group: WeightStatusGroup, code: string | null | undefined): Meta {
+  if (!code) return { label: "--", tone: "neutral" };
+  return STATUS[group]?.[code] ?? { label: code, tone: "neutral" };
+}
+
+const OPERATION_LABELS: Record<WeightOperation, string> = {
+  SWITCH_WEIGHT_BILLING: "Ligar ou desligar a cobrança por peso",
+  DEFINE_RATE: "Definir a tarifa por kg",
+  SET_MINIMUM: "Definir a taxa mínima da encomenda",
+  REVIEW_WEIGHT_CORRECTION: "Aprovar ou rejeitar correcções de peso",
+  DECIDE_SETTLEMENT: "Decidir diferenças sobre valores já pagos",
+  REVIEW_TRANSFER: "Confirmar ou rejeitar transferências",
+  RECORD_COUNTER_PAYMENT: "Registar pagamentos ao balcão",
+  MANAGE_CHARGES: "Criar ou cancelar cobranças",
+  AUTHORIZE_PAYMENT_WAIVER: "Autorizar ou rejeitar dispensas de pagamento",
+  RECEIVE_PACKAGE: "Receber, pesar e registar pacotes",
+  CORRECT_WEIGHT: "Corrigir o peso de pacotes",
+  VOID_PACKAGE: "Anular pacotes registados por engano",
+  DECLARE_ALL_RECEIVED: "Declarar que chegaram todos os pacotes",
+  REOPEN_RECEPTION: "Reabrir a recepção de pacotes",
+  HAND_OVER_PACKAGES: "Entregar pacotes no armazém (levantamento)",
+  REQUEST_PAYMENT_WAIVER: "Pedir a dispensa de pagamento de pacotes",
+  REGISTER_CHARGE_REQUEST: "Registar ao balcão pedidos do cliente",
+  RECORD_COURIER_PAYMENT: "Registar dinheiro recebido pelo estafeta",
+};
+
+/** Etiqueta da operação; uma operação nova do backend usa o texto que o backend enviou. */
+export function operationLabel(operation: WeightAllowedOperation) {
+  const known = OPERATION_LABELS[operation.operation];
+  if (known) return known;
+  const text = (operation.label ?? "").trim();
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : operation.operation;
+}
+
+// ───────────────────────────── formatação ─────────────────────────────
+
+function toNumber(value: Money) {
+  if (value === null || value === undefined || value === "") return null;
+  const number = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+/** Peso em kg com 3 casas (o backend guarda gramas). */
+export function formatKg(value: Money) {
+  const number = toNumber(value);
+  if (number === null) return "--";
+  return `${new Intl.NumberFormat("pt-PT", { minimumFractionDigits: 3, maximumFractionDigits: 3 }).format(number)} kg`;
+}
+
+/** Diferença com sinal (positivo = o cliente deve; negativo = a devolver). */
+export function signedDifference(value: Money) {
+  const number = toNumber(value);
+  if (number === null) return null;
+  return number > 0 ? "positive" : number < 0 ? "negative" : "zero";
+}
+
+/** Tarifa em vigor, já usada, ou agendada para o futuro. */
+export function rateTiming(rate: WeightRateView, current: WeightRateView | null, now = Date.now()): "current" | "future" | "past" {
+  if (current && rate.id === current.id) return "current";
+  const from = rate.effectiveFrom ? new Date(rate.effectiveFrom).getTime() : Number.NaN;
+  return Number.isFinite(from) && from > now ? "future" : "past";
+}
+
+/** Valida o número de encomenda escrito na visão geral. */
+export function parseOrderIdInput(raw: string) {
+  const value = raw.trim().replace(/^#/, "");
+  return ID.test(value) && Number(value) > 0 ? value : null;
+}

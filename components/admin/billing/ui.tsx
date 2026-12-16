@@ -15,10 +15,10 @@ const TONE_CLASSES: Record<Tone, string> = {
   danger: "bg-[rgba(232,67,26,0.12)] text-[var(--color-danger)]",
 };
 
-export function StatusPill({ status, label }: { status: string | null | undefined; label?: string }) {
+export function StatusPill({ status, label, tone }: { status: string | null | undefined; label?: string; tone?: Tone }) {
   const meta = statusMeta(status);
   return (
-    <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold ${TONE_CLASSES[meta.tone]}`}>
+    <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold ${TONE_CLASSES[tone ?? meta.tone]}`}>
       {label ?? meta.label}
     </span>
   );
