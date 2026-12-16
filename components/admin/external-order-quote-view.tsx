@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 
+import { CancelReasonField, validateCancelReason } from "@/components/admin/cancel-reason-field";
 import { AdminConfirmDialog, AdminSectionSkeleton } from "@/components/admin/feedback-state";
 import { WhatsAppPhone } from "@/components/admin/whatsapp-link";
 import { useAdminLiveRefresh } from "@/hooks/use-admin-live-refresh";
@@ -123,8 +124,10 @@ function routeLabel(route: ShippingRouteOption | null | undefined) {
   return `${route.origin?.label || route.origin?.city || "Origem"} -> ${route.destination?.label || route.destination?.city || "Destino"}`;
 }
 
+// px-3! / py-2!: o .admin-input (globals.css) tem padding de 0.9rem que ganhava a px/py normais e,
+// com altura fixa, cortava o texto ao meio. O "!" faz estas classes ganharem.
 const compactNumberInputClass =
-  "admin-input h-11 max-w-[220px] rounded-2xl px-3 py-2 text-sm";
+  "admin-input h-11 max-w-[220px] rounded-2xl px-3! py-2! text-sm";
 
 const CLARIFICATION_FIELDS: Array<{ value: ClarificationField; label: string }> = [
   { value: "SIZE", label: "Tamanho" },
@@ -356,6 +359,9 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
   const [quoteLinkCopied, setQuoteLinkCopied] = useState(false);
   const [refuseDialogOpen, setRefuseDialogOpen] = useState(false);
   const [isRefusing, setIsRefusing] = useState(false);
+  // Motivo obrigatorio: o backend (PUT /admin/orders/{id}/cancel) exige-o e o cliente ve-o na mensagem.
+  const [refuseReason, setRefuseReason] = useState("");
+  const [refuseReasonError, setRefuseReasonError] = useState<string | null>(null);
   const [clarificationOpen, setClarificationOpen] = useState(false);
   const [clarificationFields, setClarificationFields] = useState<ClarificationField[]>(["SIZE"]);
   const [clarificationMessage, setClarificationMessage] = useState(
@@ -824,19 +830,34 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
     }
   }
 
+  function openRefuseDialog() {
+    setRefuseReason("");
+    setRefuseReasonError(null);
+    setRefuseDialogOpen(true);
+  }
+
+  // Recusar = cancelar o pedido com motivo. A rota /status recusa CANCELLED (501); o caminho certo e /cancel,
+  // o mesmo da lista de cotacoes externas e do detalhe do pedido.
   async function refuseOrder() {
+    const reasonError = validateCancelReason(refuseReason);
+    if (reasonError) {
+      setRefuseReasonError(reasonError);
+      return;
+    }
     setIsRefusing(true);
+    setRefuseReasonError(null);
     try {
-      await adminApiFetch(`/api/admin/orders/${orderId}/status`, {
+      await adminApiFetch(`/api/admin/orders/${orderId}/cancel`, {
         method: "PUT",
-        body: JSON.stringify({ status: "CANCELLED" }),
+        body: JSON.stringify({ reason: refuseReason.trim() }),
       });
       setError("");
       setRefuseDialogOpen(false);
       router.push("/admin/external-quotes");
       router.refresh();
     } catch (refuseError) {
-      setError(
+      // O erro aparece dentro da janela, junto ao motivo, e nao escondido no topo da pagina.
+      setRefuseReasonError(
         refuseError instanceof Error ? refuseError.message : "Nao foi possivel recusar este pedido."
       );
     } finally {
@@ -1022,7 +1043,7 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
             {canSubmitQuote ? (
               <button
                 type="button"
-                onClick={() => setRefuseDialogOpen(true)}
+                onClick={openRefuseDialog}
                 className="rounded-full px-4 py-3 text-sm font-semibold text-[var(--color-danger)]"
               >
                 Recusar pedido
@@ -1549,7 +1570,7 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
                               aria-label={`Rota do produto ${line.lineNo}`}
                               value={draft.lineRoutes?.[String(line.id)] ?? ""}
                               onChange={(event) => updateLineRoute(line.id, event.target.value ? Number(event.target.value) : null)}
-                              className="admin-input mt-2 h-10 py-1 text-xs"
+                              className="admin-input mt-2 h-10 px-3! py-1! text-xs"
                             >
                               <option value="">Rota da cotacao{selectedRoute ? ` (${selectedRoute.name})` : ""}</option>
                               {routeOptions.map((route) => (
@@ -1928,7 +1949,7 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
               {canSubmitQuote ? (
                 <button
                   type="button"
-                  onClick={() => setRefuseDialogOpen(true)}
+                  onClick={openRefuseDialog}
                   className="text-sm font-semibold text-[var(--color-danger)]"
                 >
                   Recusar pedido
@@ -2120,7 +2141,7 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
       <AdminConfirmDialog
         open={refuseDialogOpen}
         title="Recusar pedido?"
-        message={`O pedido ${detail.number} sera marcado como recusado. Esta acao fica registada no historico do cliente.`}
+        message={`O pedido ${detail.number} sera cancelado e o cliente recebe o motivo. Esta acao fica registada no historico do cliente.`}
         confirmLabel="Recusar pedido"
         cancelLabel="Manter pedido"
         danger
@@ -2131,7 +2152,18 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
           }
         }}
         onConfirm={() => void refuseOrder()}
-      />
+      >
+        <CancelReasonField
+          id="quote-refuse-reason"
+          value={refuseReason}
+          error={refuseReasonError}
+          disabled={isRefusing}
+          onChange={(value) => {
+            setRefuseReason(value);
+            if (refuseReasonError) setRefuseReasonError(null);
+          }}
+        />
+      </AdminConfirmDialog>
       {quoteSendOpen ? (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/75 px-4 py-8 backdrop-blur-md"
@@ -2557,7 +2589,7 @@ function RouteGroupsPanel({
                       placeholder="Manual (opcional)"
                       value={manualRate > 0 ? String(manualRate) : ""}
                       onChange={(event) => onAdjust(group.routeId, { exchangeRate: Number(event.target.value || 0) || null })}
-                      className="admin-input mt-1 h-10 w-full min-w-0 px-3 py-1 text-sm"
+                      className="admin-input mt-1 h-10 w-full min-w-0 px-3! py-1! text-sm"
                     />
                   ) : null}
                 </label>
@@ -2570,7 +2602,7 @@ function RouteGroupsPanel({
                     aria-label={`Transporte da rota ${route?.name ?? group.routeId}`}
                     value={group.shippingOrigin > 0 ? String(group.shippingOrigin) : ""}
                     onChange={(event) => onAdjust(group.routeId, { shippingFee: Number(event.target.value || 0) || null })}
-                    className="admin-input mt-1 h-10 w-full min-w-0 px-3 py-1 text-sm"
+                    className="admin-input mt-1 h-10 w-full min-w-0 px-3! py-1! text-sm"
                   />
                 </label>
               </div>
