@@ -4,12 +4,13 @@
 
 export const COURIER_CASH_ALERT_HOURS = 24;
 
-export type CourierCashKind = "COD" | "DELIVERY_FEE";
+/** Tipo de cada valor em mao, tal como o backend o classifica (pelo componente do recibo). */
+export type CourierCashKind = "COD" | "DELIVERY_FEE" | "WEIGHT_CHARGE";
 
 export type CourierCashPayment = {
-  /** Pagamento COD em dinheiro (null quando e taxa de entrega de encomenda ja paga). */
+  /** Pagamento COD em dinheiro (null quando e um recibo: taxa de entrega ou cobranca por peso). */
   paymentId: number | null;
-  /** Recibo da taxa de entrega em dinheiro de encomenda ja paga (null quando e COD). */
+  /** Recibo em dinheiro (taxa de entrega de encomenda ja paga ou cobranca por peso); null quando e COD. */
   receiptId?: number | null;
   kind?: CourierCashKind | null;
   orderId: number | null;
@@ -87,15 +88,28 @@ export function formatHeldFor(collectedAt: string | null | undefined, now: Date 
   return `ha ${Math.floor(hours / 24)} dias`;
 }
 
-/** Chave unica de cada valor em mao: "p<id>" para pagamento COD, "r<id>" para taxa de entrega. */
+/** Chave unica de cada valor em mao: "p<id>" para pagamento COD, "r<id>" para recibo (taxa de entrega ou peso). */
 export function cashItemKey(item: CourierCashPayment) {
   if (item.receiptId != null) return `r${item.receiptId}`;
   return `p${item.paymentId}`;
 }
 
-/** Taxa de entrega cobrada em dinheiro numa encomenda ja paga. */
+/** Taxa de entrega cobrada em dinheiro numa encomenda ja paga. So pelo tipo indicado pelo backend: um recibo nao e,
+ *  por si, uma taxa de entrega. */
 export function isDeliveryFeeItem(item: CourierCashPayment) {
-  return item.kind === "DELIVERY_FEE" || (item.paymentId == null && item.receiptId != null);
+  return item.kind === "DELIVERY_FEE";
+}
+
+/** Cobranca por peso paga em dinheiro ao estafeta. */
+export function isWeightChargeItem(item: CourierCashPayment) {
+  return item.kind === "WEIGHT_CHARGE";
+}
+
+/** Rotulo do tipo de valor (null para COD ou tipo desconhecido: nada e assumido). */
+export function cashKindLabel(item: CourierCashPayment) {
+  if (isDeliveryFeeItem(item)) return "Taxa de entrega (encomenda ja paga)";
+  if (isWeightChargeItem(item)) return "Cobrança por peso";
+  return null;
 }
 
 /** Total dos valores escolhidos (o backend calcula o mesmo valor a partir dos pagamentos e recibos). */
@@ -105,7 +119,7 @@ export function sumSelected(payments: CourierCashPayment[], selected: ReadonlySe
     .reduce((total, payment) => total + Number(payment.amount || 0), 0);
 }
 
-/** Separa a escolha em ids de pagamentos COD e ids de recibos da taxa de entrega para o backend. */
+/** Separa a escolha em ids de pagamentos COD e ids de recibos (taxa de entrega ou peso) para o backend. */
 export function splitSelection(payments: CourierCashPayment[], selected: ReadonlySet<string>) {
   const paymentIds: number[] = [];
   const receiptIds: number[] = [];
