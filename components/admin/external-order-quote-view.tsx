@@ -1858,7 +1858,7 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
                 <strong>{formatMoney(summary.productValue)}</strong>
               </div>
               <div className="flex items-center justify-between gap-3">
-                <span className="text-[var(--color-text-secondary)]">Envio {selectedRouteLabel}</span>
+                <span className="text-[var(--color-text-secondary)]">{multiRoute ? `Envio (${routeGroupPreviews.length} rotas)` : `Envio ${selectedRouteLabel}`}</span>
                 <strong>{formatMoney(summary.shippingValue)}</strong>
               </div>
               <div className="flex items-center justify-between gap-3">
@@ -1870,7 +1870,7 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
                 <strong>{formatMoney(summary.returnRiskValue)}</strong>
               </div>
               <div className="flex items-center justify-between gap-3">
-                <span className="text-[var(--color-text-secondary)]">Alfandega ({customsDisplay(draft.customsType, draft.customsValue ?? draft.operationalCostPercentage)})</span>
+                <span className="text-[var(--color-text-secondary)]">{multiRoute ? "Alfandega (de cada rota)" : `Alfandega (${customsDisplay(draft.customsType, draft.customsValue ?? draft.operationalCostPercentage)})`}</span>
                 <strong>{formatMoney(summary.operationalCostValue)}</strong>
               </div>
               <div className="flex items-center justify-between gap-3">
