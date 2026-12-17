@@ -117,6 +117,12 @@ export type ActionField = {
   hint?: string;
   options?: Array<{ value: string; label: string }>;
   initial?: string;
+  /** Tipos aceites no campo de ficheiro (por omissao: imagens e PDF). */
+  accept?: string;
+  /** Teclado sugerido nos campos de texto (ex.: "decimal" para pesos com virgula). */
+  inputMode?: "text" | "decimal";
+  /** Limite de caracteres nos campos de texto. */
+  maxLength?: number;
   /** So mostra o campo quando a condicao e verdadeira. */
   when?: (values: Record<string, string>) => boolean;
 };
@@ -200,7 +206,7 @@ function ActionDialogBody({ request, onClose, onDone }: { request: ActionRequest
             ) : field.kind === "file" ? (
               <input
                 type="file"
-                accept="image/*,application/pdf"
+                accept={field.accept ?? "image/*,application/pdf"}
                 className="block w-full text-sm"
                 onChange={(event) => setFiles((current) => ({ ...current, [field.name]: event.target.files?.[0] ?? null }))}
               />
@@ -214,7 +220,8 @@ function ActionDialogBody({ request, onClose, onDone }: { request: ActionRequest
             ) : (
               <input
                 type={field.kind === "number" ? "number" : "text"}
-                inputMode={field.kind === "number" ? "decimal" : undefined}
+                inputMode={field.kind === "number" ? "decimal" : field.inputMode}
+                maxLength={field.kind === "number" ? undefined : field.maxLength}
                 step={field.kind === "number" ? "0.01" : undefined}
                 min={field.kind === "number" ? "0" : undefined}
                 className="admin-input w-full"

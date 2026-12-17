@@ -70,11 +70,14 @@ export function useWeightResource<T>(path: string | null): Resource<T> {
 
   const reload = useCallback(() => setAttempt((value) => value + 1), []);
   const current = result && result.key === key ? result : null;
+  // Ao recarregar o mesmo endereço (ex.: depois de registar um pacote), os dados anteriores ficam à vista até chegar a
+  // resposta nova, em vez de a página inteira voltar ao esqueleto. Nunca se mostram dados de outro endereço.
+  const stale = !current && path && result && result.key.startsWith(`${path}#`) && result.data !== null ? result : null;
   return {
-    data: current?.data ?? null,
+    data: current?.data ?? stale?.data ?? null,
     error: current?.error ?? null,
     loading: Boolean(key) && !current,
-    fetchedAt: current?.fetchedAt ?? null,
+    fetchedAt: current?.fetchedAt ?? stale?.fetchedAt ?? null,
     reload,
   };
 }

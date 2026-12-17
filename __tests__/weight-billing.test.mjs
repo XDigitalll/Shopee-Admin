@@ -8,13 +8,18 @@ import {
   formatKg,
   isWeightId,
   operationLabel,
+  optionalPackageText,
   parseOrderIdInput,
+  parseWeightKgInput,
   rateTiming,
+  receivePackageErrorMessage,
+  scalePhotoError,
   signedDifference,
   weightFilePath,
   weightOrderPagePath,
   weightOrderPath,
   weightRatesPath,
+  weightReceivePackagePath,
   weightStatus,
 } from "../lib/admin/weight-billing.ts";
 import { resolveWeightBackendPath } from "../lib/admin/weight-proxy.ts";
@@ -22,7 +27,7 @@ import { resolveWeightBackendPath } from "../lib/admin/weight-proxy.ts";
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const seg = (path) => path.split("/");
 
-// ───────────────────────────── proxy: lista fechada, só GET ─────────────────────────────
+// ───────────────────────────── proxy: lista fechada (GET de consulta + recepção de pacote) ─────────────────────────────
 
 test("proxy da cobranca por peso: so os cinco GET da fase 0", () => {
   const allowed = [
@@ -41,13 +46,40 @@ test("proxy da cobranca por peso: so os cinco GET da fase 0", () => {
   }
 });
 
+test("proxy da cobranca por peso: a unica escrita e POST orders/:id/packages (fase 2)", () => {
+  assert.equal(resolveWeightBackendPath("POST", seg("orders/42/packages")), "/admin/weight/orders/42/packages");
+  assert.equal(resolveWeightBackendPath("post", seg("orders/42/packages")), "/admin/weight/orders/42/packages");
+  for (const method of ["GET", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "CONSTRUCTOR", "__proto__"]) {
+    assert.equal(resolveWeightBackendPath(method, seg("orders/42/packages")), null, method);
+  }
+  const refusedPost = [
+    "orders/42",
+    "orders/abc/packages",
+    "orders/1234567890123456789/packages",
+    "orders/42/packages/7",
+    "orders/42/packages/7/void",
+    "orders/42/packages/7/correct",
+    "orders/42/all-received",
+    "orders/42/reopen",
+    "orders/42/pickups",
+    "orders/42/charges",
+    "rates",
+    "packages/7",
+    "Orders/42/packages",
+    "orders/42/Packages",
+  ];
+  for (const path of refusedPost) {
+    assert.equal(resolveWeightBackendPath("POST", seg(path)), null, path);
+  }
+});
+
 test("proxy da cobranca por peso: recusa caminhos, ids e segmentos fora da lista", () => {
   const refused = [
     "orders",
     "orders/abc",
     "orders/0x10",
     "orders/1234567890123456789", // 19 algarismos
-    "orders/1/packages",
+    "orders/1/packages", // so existe como POST
     "orders/1/receive",
     "rates/1",
     "rates/define",
@@ -81,15 +113,18 @@ test("o proxy financeiro antigo nao serve endpoints de peso", () => {
   }
 });
 
-test("rota BFF de peso: so GET, sem corpo nem parametros encaminhados, sem cache", () => {
+test("rota BFF de peso: GET e POST pela lista fechada, sem parametros encaminhados, sem cache", () => {
   const route = read("app/api/admin/weight/[...path]/route.ts");
   assert.match(route, /export async function GET\(/);
-  for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+  assert.match(route, /export async function POST\(/);
+  for (const method of ["PUT", "PATCH", "DELETE"]) {
     assert.doesNotMatch(route, new RegExp(`export (async )?function ${method}\\b`), method);
   }
-  assert.match(route, /resolveWeightBackendPath\("GET", path\)/);
-  assert.match(route, /fetchBackend\(request, backendPath, \{ method: "GET" \}\)/, "sem query string nem corpo");
-  assert.doesNotMatch(route, /forwardQuery|arrayBuffer|request\.json|Authorization/);
+  assert.match(route, /resolveWeightBackendPath\(method, path\)/);
+  assert.match(route, /fetchBackend\(request, backendPath, \{/, "o caminho vai sem query string");
+  assert.match(route, /body: method === "GET" \? undefined : await request\.arrayBuffer\(\)/, "GET sem corpo; POST em bytes");
+  assert.match(route, /Idempotency-Key/, "a chave de idempotencia segue para o backend");
+  assert.doesNotMatch(route, /forwardQuery|searchParams|request\.json|Authorization/);
   assert.match(route, /Cache-Control", "no-store"/);
 });
 
@@ -220,11 +255,16 @@ test("formatacao: kg com 3 casas, diferenca com sinal, tarifa em vigor/agendada/
 
 // ───────────────────────────── só leitura ─────────────────────────────
 
-test("modulo de peso so le: nenhuma escrita nos componentes", () => {
-  for (const file of ["weight-common.tsx", "weight-order-view.tsx", "weight-rates-view.tsx", "weight-overview-view.tsx", "weight-invalid-order.tsx"]) {
+test("modulo de peso: a unica escrita e a recepcao de pacote, so na vista da encomenda", () => {
+  for (const file of ["weight-common.tsx", "weight-rates-view.tsx", "weight-overview-view.tsx", "weight-invalid-order.tsx"]) {
     const source = read(`components/admin/weight/${file}`);
     assert.doesNotMatch(source, /billingWrite|method:\s*"(POST|PUT|PATCH|DELETE)"|Idempotency-Key/, file);
   }
+  const view = read("components/admin/weight/weight-order-view.tsx");
+  assert.doesNotMatch(view, /method:\s*"(POST|PUT|PATCH|DELETE)"|Idempotency-Key|adminApiFetch/);
+  const writes = view.match(/billingWrite(<[^>]*>)?\(/g) ?? [];
+  assert.equal(writes.length, 1, "uma unica chamada de escrita");
+  assert.match(view, /billingWrite<WeightPackageReceived>\(weightReceivePackagePath\(orderId\), "POST", form\)/);
   // O codigo de levantamento e do cliente: o painel nunca o mostra.
   assert.doesNotMatch(read("components/admin/weight/weight-order-view.tsx"), /pickupCode/);
 });
@@ -273,4 +313,68 @@ test("visao geral: campo e botao Abrir na mesma linha, ajuda por baixo", () => {
   const overview = read("components/admin/weight/weight-overview-view.tsx");
   assert.match(overview, /<div className="mt-1\.5 flex items-stretch gap-3">/);
   assert.match(overview, /aria-describedby="weight-order-id-hint"/);
+});
+
+// ───────────────────────────── fase 2: recepção e pesagem ─────────────────────────────
+
+test("recepcao: caminho do POST com id validado", () => {
+  assert.equal(weightReceivePackagePath(42), "/api/admin/weight/orders/42/packages");
+  assert.equal(weightReceivePackagePath("7"), "/api/admin/weight/orders/7/packages");
+  assert.throws(() => weightReceivePackagePath("../1"));
+  assert.throws(() => weightReceivePackagePath(0));
+});
+
+test("recepcao: peso > 0, virgula ou ponto, no maximo 3 casas, nunca arredondado", () => {
+  const valid = [
+    ["1", "1"],
+    ["1,5", "1.5"],
+    ["1.5", "1.5"],
+    ["0,001", "0.001"],
+    ["12,345", "12.345"],
+    [" 2,250 ", "2.250"],
+    ["007,5", "7.5"],
+    ["0.100", "0.100"],
+    ["999999999.999", "999999999.999"],
+  ];
+  for (const [input, expected] of valid) assert.equal(parseWeightKgInput(input), expected, input);
+  const invalid = ["", " ", "0", "0,0", "0.000", "-1", "+1", "1,2345", "1.0001", "1,2,3", "1.2.3", "1 500", "1e3", "abc", ",5", "5,", "1000000000", "Infinity", "NaN", "0x10"];
+  for (const input of invalid) assert.equal(parseWeightKgInput(input), null, input);
+});
+
+test("recepcao: fotografia JPG, PNG ou WebP ate 10 MB", () => {
+  const MB = 1024 * 1024;
+  for (const type of ["image/jpeg", "image/png", "image/webp"]) assert.equal(scalePhotoError({ type, size: 2 * MB }), null, type);
+  assert.equal(scalePhotoError({ type: "image/jpeg", size: 10 * MB }), null, "exactamente 10 MB");
+  assert.equal(scalePhotoError({ type: "image/jpeg", size: 10 * MB + 1 }), "A fotografia da balança excede 10 MB.");
+  for (const type of ["application/pdf", "image/gif", "image/heic", "image/svg+xml", ""]) assert.match(scalePhotoError({ type, size: 1000 }), /JPG, PNG ou WebP/, type);
+  assert.match(scalePhotoError({ type: "image/png", size: 0 }), /vazia/);
+  assert.match(scalePhotoError(null), /Anexe/);
+});
+
+test("recepcao: rastreio e transportadora opcionais, no maximo 120 caracteres", () => {
+  assert.deepEqual(optionalPackageText("  ", "O código de rastreio"), { value: "", error: null });
+  assert.deepEqual(optionalPackageText(" DHL ", "A transportadora"), { value: "DHL", error: null });
+  assert.equal(optionalPackageText("x".repeat(120), "A transportadora").error, null);
+  assert.match(optionalPackageText("x".repeat(121), "A transportadora").error, /no máximo 120/);
+});
+
+test("recepcao: mostra a mensagem do backend; pedido ainda em curso tem aviso proprio", () => {
+  const backend = Object.assign(new Error("Ja existe um pacote com este codigo de rastreio."), { code: "PACKAGE_TRACKING_DUPLICATE" });
+  assert.equal(receivePackageErrorMessage(backend), "Ja existe um pacote com este codigo de rastreio.");
+  const inProgress = Object.assign(new Error("x"), { code: "IDEMPOTENCY_IN_PROGRESS" });
+  assert.match(receivePackageErrorMessage(inProgress), /a ser processado/);
+  assert.equal(receivePackageErrorMessage(new Error("")), "Não foi possível registar o pacote.");
+  assert.equal(receivePackageErrorMessage(null), "Não foi possível registar o pacote.");
+});
+
+test("recepcao: botao so com RECEIVE_PACKAGE e recepcao aberta; recebido por e data do servidor", () => {
+  const view = read("components/admin/weight/weight-order-view.tsx");
+  assert.match(view, /view\.allPackagesReceivedAt === null && \(view\.allowedOperations \?\? \[\]\)\.some\(\(op\) => op\.operation === "RECEIVE_PACKAGE"\)/);
+  assert.match(view, /Registar próximo pacote/);
+  assert.match(view, /Recepção encerrada em/);
+  assert.match(view, /label="Recebido por"/);
+  // Sem data/hora manual nem notas no formulário (D4, D7).
+  assert.doesNotMatch(view, /name: "(receivedAt|date|time|notes)"/);
+  // A vista é recarregada depois de registar.
+  assert.match(view, /onDone=\{\(\) => \{\s*setDialog\(null\);\s*reload\(\);/);
 });

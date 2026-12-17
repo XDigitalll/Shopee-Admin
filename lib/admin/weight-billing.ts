@@ -68,6 +68,8 @@ export type WeightPackageView = {
   trackingCode: string | null;
   carrier: string | null;
   receivedAt: string | null;
+  /** Funcionário que recebeu e pesou (fase 2): só ADMIN, ORDER_MANAGER, FINANCE_MANAGER e SUPER_ADMIN o recebem. */
+  receivedBy: string | null;
   correctionPending: boolean | null;
   weightKg: Money;
   ratePerKg: Money;
@@ -232,6 +234,8 @@ export type WeightOrderView = {
   orderCode: string | null;
   packageCount: number | null;
   packagesAwaitingPickup: number | null;
+  /** Data (do servidor) em que a recepção foi encerrada; null = recepção aberta (ou cargo sem acesso à contagem). */
+  allPackagesReceivedAt: string | null;
   totalWeightKg: Money;
   packages: WeightPackageView[] | null;
   minimum: WeightMinimumView | null;
@@ -312,6 +316,14 @@ export function weightFilePath(
         : `payments/${idOrThrow(target.paymentId)}/proof-url`;
   return `${WEIGHT_API}/${base}?_=${now}`;
 }
+
+/** Fase 2: POST multipart que regista o próximo pacote recebido e pesado. */
+export function weightReceivePackagePath(orderId: string | number) {
+  return `${WEIGHT_API}/orders/${idOrThrow(orderId)}/packages`;
+}
+
+/** Resposta do backend ao registar um pacote (AdminWeightBillingController.PackageReceived). */
+export type WeightPackageReceived = { packageId: number; packageNo: number };
 
 /** Caminho da página de detalhe (painel). */
 export function weightOrderPagePath(orderId: string | number) {
@@ -471,4 +483,55 @@ export function rateTiming(rate: WeightRateView, current: WeightRateView | null,
 export function parseOrderIdInput(raw: string) {
   const value = raw.trim().replace(/^#/, "");
   return ID.test(value) && Number(value) > 0 ? value : null;
+}
+
+// ───────────────────────────── recepção de pacotes (fase 2) ─────────────────────────────
+// As mesmas regras do backend (WeightMath.exactWeight, OrderPackageService.validatePhoto): o painel avisa antes de
+// enviar, mas quem decide é sempre o backend.
+
+export const SCALE_PHOTO_MAX_BYTES = 10 * 1024 * 1024;
+export const SCALE_PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
+export const SCALE_PHOTO_ACCEPT = "image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp";
+export const PACKAGE_TEXT_MAX = 120;
+
+export const WEIGHT_INPUT_ERROR = "Indique o peso em kg (maior que zero), no máximo com 3 casas decimais.";
+
+/**
+ * Peso escrito pelo funcionário ("1,25", "0.5", "12") → texto com ponto para o backend, sem arredondar.
+ * Devolve null se não for um peso válido: > 0, no máximo 3 casas decimais e 9 dígitos inteiros.
+ */
+export function parseWeightKgInput(raw: string) {
+  const text = String(raw ?? "").trim().replace(",", ".");
+  const match = /^(\d{1,9})(?:\.(\d{1,3}))?$/.exec(text);
+  if (!match) return null;
+  const integer = match[1].replace(/^0+(?=\d)/, "");
+  const decimals = match[2] ?? "";
+  if (/^0+$/.test(integer) && /^0*$/.test(decimals)) return null;
+  return decimals ? `${integer}.${decimals}` : integer;
+}
+
+/** Mensagem de erro para a fotografia da balança, ou null se puder ser enviada. */
+export function scalePhotoError(file: { type: string; size: number } | null | undefined) {
+  if (!file) return "Anexe a fotografia da balança.";
+  if (!(SCALE_PHOTO_TYPES as readonly string[]).includes(file.type)) return "A fotografia da balança tem de ser JPG, PNG ou WebP.";
+  if (file.size <= 0) return "A fotografia da balança está vazia.";
+  if (file.size > SCALE_PHOTO_MAX_BYTES) return "A fotografia da balança excede 10 MB.";
+  return null;
+}
+
+/** Texto curto opcional (rastreio, transportadora): sem espaços nas pontas; erro se passar do limite. */
+export function optionalPackageText(raw: string | null | undefined, label: string) {
+  const value = String(raw ?? "").trim();
+  if (value.length > PACKAGE_TEXT_MAX) return { value, error: `${label} tem no máximo ${PACKAGE_TEXT_MAX} caracteres.` };
+  return { value, error: null };
+}
+
+/** Mensagem a mostrar quando o registo falha: a do backend, excepto quando o mesmo pedido ainda está a decorrer. */
+export function receivePackageErrorMessage(failure: unknown) {
+  const code = failure && typeof failure === "object" && "code" in failure ? (failure as { code?: unknown }).code : undefined;
+  if (code === "IDEMPOTENCY_IN_PROGRESS") {
+    return "Este registo ainda está a ser processado. Aguarde uns segundos e confirme a lista de pacotes antes de tentar de novo.";
+  }
+  const message = failure instanceof Error ? failure.message.trim() : "";
+  return message || "Não foi possível registar o pacote.";
 }

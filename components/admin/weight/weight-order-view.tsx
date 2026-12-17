@@ -1,6 +1,19 @@
 "use client";
 
-import { EmptyNote, Fact, Section, StatusPill, dateTime, money } from "@/components/admin/billing/ui";
+import { useState } from "react";
+
+import {
+  ActionDialog,
+  EmptyNote,
+  Fact,
+  Section,
+  StatusPill,
+  billingWrite,
+  dateTime,
+  money,
+  primaryButton,
+  type ActionRequest,
+} from "@/components/admin/billing/ui";
 import { AdminBanner } from "@/components/admin/feedback-state";
 import {
   WeightBackLink,
@@ -15,12 +28,21 @@ import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { humanizeOrderStatus } from "@/lib/admin/format";
 import { hasPermission } from "@/lib/admin/permissions";
 import {
+  PACKAGE_TEXT_MAX,
+  SCALE_PHOTO_ACCEPT,
+  WEIGHT_INPUT_ERROR,
   formatKg,
   operationLabel,
+  optionalPackageText,
+  parseWeightKgInput,
+  receivePackageErrorMessage,
+  scalePhotoError,
   signedDifference,
   weightOrderPath,
+  weightReceivePackagePath,
   weightStatus,
   type WeightOrderView as OrderView,
+  type WeightPackageReceived,
 } from "@/lib/admin/weight-billing";
 
 const DENIED =
@@ -31,11 +53,60 @@ function packages(numbers: Array<number | null>) {
   return known.length ? known.map((value) => `#${value}`).join(", ") : "--";
 }
 
-/** Detalhe da cobrança por peso de uma encomenda (só leitura). Cada secção só aparece se o backend a enviou. */
+/**
+ * Formulário «Registar próximo pacote» (fase 2). O peso aceita vírgula ou ponto e segue sem arredondar; a data e o
+ * funcionário são sempre os do servidor. A chave de idempotência fica estável para os mesmos dados (billingWrite), por isso
+ * um segundo clique ou uma repetição depois de falha de rede nunca cria um segundo pacote.
+ */
+function receivePackageRequest(orderId: number, onReceived: (result: WeightPackageReceived) => void): ActionRequest {
+  return {
+    title: "Registar próximo pacote",
+    message:
+      "Pese o pacote, fotografe o visor da balança e registe. A data e o funcionário são registados automaticamente pelo sistema.",
+    confirmLabel: "Registar pacote",
+    fields: [
+      { name: "weightKg", label: "Peso (kg)", required: true, inputMode: "decimal", maxLength: 14, hint: "Ex.: 1,250 — no máximo 3 casas decimais." },
+      { name: "scalePhoto", label: "Fotografia da balança", kind: "file", required: true, accept: SCALE_PHOTO_ACCEPT, hint: "JPG, PNG ou WebP, até 10 MB." },
+      { name: "trackingCode", label: "Código de rastreio", maxLength: PACKAGE_TEXT_MAX, hint: "Opcional." },
+      { name: "carrier", label: "Transportadora", maxLength: PACKAGE_TEXT_MAX, hint: "Opcional." },
+    ],
+    submit: async (values, files) => {
+      const weightKg = parseWeightKgInput(values.weightKg ?? "");
+      if (!weightKg) throw new Error(WEIGHT_INPUT_ERROR);
+      const photo = files.scalePhoto ?? null;
+      const photoError = scalePhotoError(photo);
+      if (photoError || !photo) throw new Error(photoError ?? "Anexe a fotografia da balança.");
+      const tracking = optionalPackageText(values.trackingCode, "O código de rastreio");
+      if (tracking.error) throw new Error(tracking.error);
+      const carrier = optionalPackageText(values.carrier, "A transportadora");
+      if (carrier.error) throw new Error(carrier.error);
+
+      const form = new FormData();
+      form.append("weightKg", weightKg);
+      form.append("scalePhoto", photo);
+      if (tracking.value) form.append("trackingCode", tracking.value);
+      if (carrier.value) form.append("carrier", carrier.value);
+      try {
+        onReceived(await billingWrite<WeightPackageReceived>(weightReceivePackagePath(orderId), "POST", form));
+      } catch (failure) {
+        throw new Error(receivePackageErrorMessage(failure));
+      }
+    },
+  };
+}
+
+/** Detalhe da cobrança por peso de uma encomenda. Cada secção só aparece se o backend a enviou. */
 export function WeightOrderView({ orderId }: { orderId: string }) {
   const { profile } = useAdminAuth();
   const { data, error, loading, reload } = useWeightResource<OrderView>(weightOrderPath(orderId));
   const canSeeModule = hasPermission(profile, "weightBilling");
+  const [dialog, setDialog] = useState<ActionRequest | null>(null);
+  const [notice, setNotice] = useState("");
+
+  function openReceive(view: OrderView) {
+    setNotice("");
+    setDialog(receivePackageRequest(view.orderId, (result) => setNotice(`Pacote #${result.packageNo} registado.`)));
+  }
 
   return (
     <div className="space-y-6">
@@ -45,24 +116,45 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
           <h1 className="mt-1 font-[family-name:var(--font-sora)] text-2xl font-semibold text-[var(--color-text-primary)]">
             Cobrança por peso {data?.orderCode ? `· ${data.orderCode}` : `· encomenda ${orderId}`}
           </h1>
-          <p className="mt-1 text-sm text-[var(--color-text-secondary)]">Consulta. As operações chegam nas próximas fases.</p>
+          <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
+            Consulta e recepção de pacotes. As outras operações chegam nas próximas fases.
+          </p>
         </div>
       </header>
 
+      {notice ? <AdminBanner message={notice} tone="success" /> : null}
       {loading && !data ? <WeightLoading message="A obter a cobrança por peso desta encomenda." /> : null}
       {error && !data ? <WeightLoadError error={error} onRetry={reload} deniedMessage={DENIED} /> : null}
-      {data ? <Body view={data} /> : null}
+      {data ? <Body view={data} onReceive={() => openReceive(data)} /> : null}
+      <ActionDialog
+        request={dialog}
+        onClose={() => setDialog(null)}
+        onDone={() => {
+          setDialog(null);
+          reload();
+        }}
+      />
     </div>
   );
 }
 
-function Body({ view }: { view: OrderView }) {
+/** Pode registar pacotes: o backend diz que o cargo executa RECEIVE_PACKAGE e a recepção não está encerrada. */
+function canReceivePackage(view: OrderView) {
+  return view.allPackagesReceivedAt === null && (view.allowedOperations ?? []).some((op) => op.operation === "RECEIVE_PACKAGE");
+}
+
+function Body({ view, onReceive }: { view: OrderView; onReceive: () => void }) {
   return (
     <>
       <Section title="Resumo">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Fact label="Encomenda">{text(view.orderCode ?? view.orderId)}</Fact>
           {view.packageCount !== null ? <Fact label="Pacotes">{view.packageCount}</Fact> : null}
+          {view.packageCount !== null ? (
+            <Fact label="Recepção">
+              {view.allPackagesReceivedAt ? `Encerrada em ${dateTime(view.allPackagesReceivedAt)}` : "Aberta"}
+            </Fact>
+          ) : null}
           {view.packagesAwaitingPickup !== null ? <Fact label="Por levantar">{view.packagesAwaitingPickup}</Fact> : null}
           {view.totalWeightKg !== null ? <Fact label="Peso total">{formatKg(view.totalWeightKg)}</Fact> : null}
           {view.amountDueOnDelivery !== null ? <Fact label="A receber na entrega">{money(view.amountDueOnDelivery)}</Fact> : null}
@@ -71,7 +163,7 @@ function Body({ view }: { view: OrderView }) {
 
       <OperationsSection view={view} />
       {view.delivery ? <DeliverySection view={view} /> : null}
-      {view.packages ? <PackagesSection view={view} /> : null}
+      {view.packages ? <PackagesSection view={view} onReceive={onReceive} /> : null}
       {view.minimum ? <MinimumSection view={view} /> : null}
       {view.charges ? <ChargesSection view={view} /> : null}
       {view.payments ? <PaymentsSection view={view} /> : null}
@@ -106,8 +198,8 @@ function OperationsSection({ view }: { view: OrderView }) {
             ))}
           </ul>
           <p className="mt-3 text-xs text-[var(--color-text-secondary)]">
-            Os botões destas operações ficam disponíveis nas próximas fases. Uma intervenção excepcional do SUPER_ADMIN fica
-            registada na auditoria.
+            A recepção de pacotes faz-se na secção «Pacotes»; os botões das outras operações ficam disponíveis nas próximas
+            fases. Uma intervenção excepcional do SUPER_ADMIN fica registada na auditoria.
           </p>
         </>
       )}
@@ -130,10 +222,26 @@ function DeliverySection({ view }: { view: OrderView }) {
   );
 }
 
-function PackagesSection({ view }: { view: OrderView }) {
+function PackagesSection({ view, onReceive }: { view: OrderView; onReceive: () => void }) {
   const list = view.packages!;
+  const canReceive = canReceivePackage(view);
   return (
-    <Section title="Pacotes">
+    <Section
+      title="Pacotes"
+      description="Pacotes já recebidos e pesados no armazém."
+      action={
+        canReceive ? (
+          <button type="button" className={`${primaryButton} min-h-11 px-4 text-sm`} onClick={onReceive}>
+            Registar próximo pacote
+          </button>
+        ) : null
+      }
+    >
+      {view.allPackagesReceivedAt ? (
+        <p className="mb-3 rounded-2xl bg-[var(--color-background-tertiary)] px-4 py-3 text-sm text-[var(--color-text-secondary)]">
+          Recepção encerrada em {dateTime(view.allPackagesReceivedAt)}: não se registam mais pacotes nesta encomenda.
+        </p>
+      ) : null}
       {list.length === 0 ? (
         <EmptyNote>Ainda não há pacotes registados nesta encomenda.</EmptyNote>
       ) : (
@@ -153,6 +261,7 @@ function PackagesSection({ view }: { view: OrderView }) {
                 {pkg.ratePerKg !== null ? <Fact label="Tarifa">{money(pkg.ratePerKg)} / kg</Fact> : null}
                 {pkg.amountMzn !== null ? <Fact label="Valor">{money(pkg.amountMzn)}</Fact> : null}
                 {pkg.receivedAt !== null ? <Fact label="Recebido em">{dateTime(pkg.receivedAt)}</Fact> : null}
+                {pkg.receivedBy !== null && pkg.receivedBy !== undefined ? <Fact label="Recebido por">{text(pkg.receivedBy)}</Fact> : null}
                 {pkg.trackingCode !== null ? <Fact label="Seguimento">{text(pkg.trackingCode)}</Fact> : null}
                 {pkg.carrier !== null ? <Fact label="Transportadora">{text(pkg.carrier)}</Fact> : null}
               </div>
