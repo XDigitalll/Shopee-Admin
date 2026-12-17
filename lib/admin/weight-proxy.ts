@@ -3,7 +3,8 @@
 // três ficheiros privados chegam em BYTES (já não há ligações temporárias). Fase 3.1: nova tarifa e taxa mínima.
 // Fase 3.2: corrigir, anular, declarar todos recebidos e reabrir a recepção. Fase 3.3: cobranças (criar, cancelar,
 // decidir pedidos de cancelamento) e pedidos do cliente registados ao balcão. Fase 3.4: confirmar/rejeitar/anular
-// pagamentos, pagamento ao balcão, dinheiro do estafeta e faltas do estafeta (lista e resolver). Tudo o resto (outro método, outro
+// pagamentos, pagamento ao balcão, dinheiro do estafeta e faltas do estafeta (lista e resolver). Fase 3.6: dispensas de
+// pagamento (pedir, autorizar, rejeitar e fila das pendentes). Tudo o resto (outro método, outro
 // caminho, ids inválidos, segmentos estranhos) é recusado com 404 sem chegar ao backend.
 // A autorização efectiva é sempre do backend (SecurityConfig + @PreAuthorize + WeightVisibility).
 
@@ -24,6 +25,7 @@ const WEIGHT_RULES: Record<WeightProxyMethod, RegExp[]> = {
     "payments/:id/proof",
     "courier-shortfalls",
     "courier-shortfalls/all",
+    "waivers/pending",
   ]),
   POST: compile([
     "orders/:id/packages",
@@ -44,6 +46,9 @@ const WEIGHT_RULES: Record<WeightProxyMethod, RegExp[]> = {
     "charges/:id/counter-payments",
     "charges/:id/courier-payments",
     "courier-shortfalls/:id/resolve",
+    "orders/:id/waivers",
+    "waivers/:id/authorize",
+    "waivers/:id/reject",
   ]),
 };
 

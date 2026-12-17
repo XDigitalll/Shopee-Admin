@@ -12,11 +12,14 @@ import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { canPerform, hasPermission } from "@/lib/admin/permissions";
 import {
   WEIGHT_TEAM_CASH_ROLES,
+  WEIGHT_WAIVER_READERS,
   canResolveShortfall,
   parseOrderIdInput,
   weightOrderPagePath,
+  weightPendingWaiversPath,
   weightRatesPath,
   weightShortfallsPath,
+  type WeightPendingWaiverView,
   type WeightRatesView,
   type WeightShortfallView,
 } from "@/lib/admin/weight-billing";
@@ -28,6 +31,8 @@ export function WeightOverviewView() {
   // Só decide se a lista aparece; quem autoriza é o backend (TEAM_CASH; resolver: só Finanças e SUPER_ADMIN).
   const canSeeShortfalls = canPerform(profile, WEIGHT_TEAM_CASH_ROLES);
   const canResolve = canPerform(profile, ["FINANCE_MANAGER", "SUPER_ADMIN"]);
+  // Fila das dispensas: quem vê dispensas (WAIVER_STATUS); decide-se no detalhe da encomenda.
+  const canSeeWaivers = canPerform(profile, WEIGHT_WAIVER_READERS);
 
   return (
     <div className="space-y-6">
@@ -42,6 +47,7 @@ export function WeightOverviewView() {
 
       <OpenOrder />
       {canReadRates ? <CurrentRate /> : null}
+      {canSeeWaivers ? <PendingWaivers /> : null}
       {canSeeShortfalls ? <CourierShortfalls canResolve={canResolve} /> : null}
 
       <Section title="Filas de trabalho">
@@ -99,6 +105,40 @@ function OpenOrder() {
         <div className="mt-3">
           <ActionError message={error} />
         </div>
+      ) : null}
+    </Section>
+  );
+}
+
+/** Dispensas à espera das Finanças, de todas as encomendas (só leitura; a decisão faz-se na encomenda). */
+function PendingWaivers() {
+  const { data, error, loading, reload } = useWeightResource<WeightPendingWaiverView[]>(weightPendingWaiversPath);
+  return (
+    <Section title="Dispensas à espera de decisão" description="Pedidos de dispensa de pagamento por decidir pelas Finanças. Abra a encomenda para decidir.">
+      {loading && !data ? <WeightLoading message="A obter as dispensas pendentes." /> : null}
+      {error && !data ? <WeightLoadError error={error} onRetry={reload} deniedMessage="O seu cargo não consulta as dispensas." /> : null}
+      {data ? (
+        data.length === 0 ? (
+          <EmptyNote>Não há dispensas à espera de decisão.</EmptyNote>
+        ) : (
+          <ul className="space-y-2 text-sm">
+            {data.map((waiver) => (
+              <li key={waiver.id} className="rounded-2xl border border-[var(--color-border)] px-3 py-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="min-w-0 break-words">
+                    Encomenda <strong>{waiver.orderCode ?? waiver.orderId}</strong> · {waiver.packageCount} pacote(s) · <strong>{money(waiver.totalAmountMzn)}</strong>
+                  </span>
+                  <Link href={weightOrderPagePath(waiver.orderId)} className={`${smallButton} min-h-11 px-4`}>
+                    Abrir encomenda
+                  </Link>
+                </div>
+                <p className="mt-1 break-words text-[var(--color-text-secondary)]">
+                  Pedida por {waiver.requestedBy ?? "--"} em {dateTime(waiver.requestedAt)} · {waiver.justification ?? ""}
+                </p>
+              </li>
+            ))}
+          </ul>
+        )
       ) : null}
     </Section>
   );

@@ -35,6 +35,8 @@ import {
   REJECT_NOTE_MIN,
   SHORTFALL_NOTE_MIN,
   VOID_REASON_MIN,
+  WAIVER_JUSTIFICATION_MIN,
+  WAIVER_NOTE_MIN,
   MONEY_INPUT_ERROR,
   PACKAGE_TEXT_MAX,
   SCALE_PHOTO_ACCEPT,
@@ -50,6 +52,7 @@ import {
   courierDueCharges,
   exactAmountError,
   formatKg,
+  interventionMin,
   operationLabel,
   optionalPackageText,
   packageActions,
@@ -83,6 +86,11 @@ import {
   weightVoidPackagePath,
   weightVoidPaymentPath,
   weightWriteErrorMessage,
+  waivablePackages,
+  waiverActions,
+  weightAuthorizeWaiverPath,
+  weightRejectWaiverPath,
+  weightRequestWaiverPath,
   type WeightChargeResult,
   type WeightChargeView,
   type WeightCorrectionResult,
@@ -93,6 +101,8 @@ import {
   type WeightPaymentView,
   type WeightRequestResult,
   type WeightRequestView,
+  type WeightWaiverResult,
+  type WeightWaiverView,
   type WeightShortfallView,
 } from "@/lib/admin/weight-billing";
 
@@ -323,28 +333,38 @@ function newChargeRequest(view: OrderView, counter: boolean, exceptional: boolea
     : "Escolha os pacotes a incluir. O valor é calculado pelo sistema a partir do peso e da tarifa de cada pacote.";
   const extra = [
     topUp > 0 ? `O acerto da taxa mínima em falta (${money(topUp)}) entra automaticamente nesta cobrança.` : "",
-    exceptional ? "Criar cobranças é uma operação das Finanças: como SUPER_ADMIN, fica registada como intervenção excepcional." : "",
+    exceptional ? `Criar cobranças é uma operação das Finanças: como SUPER_ADMIN, indique o motivo da intervenção (mínimo ${WEIGHT_REASON_MIN} caracteres).` : "",
   ].filter(Boolean);
   return {
     title: counter ? "Registar pedido de cobrança do cliente" : "Criar cobrança",
     message: [intro, ...extra].join(" "),
     confirmLabel: counter ? "Registar pedido" : "Criar cobrança",
-    fields: candidates.map((pkg) => ({
-      name: `pkg_${pkg.id}`,
-      kind: "checkbox" as const,
-      label: [`Pacote #${pkg.packageNo}`, pkg.weightKg !== null ? formatKg(pkg.weightKg) : null, pkg.amountMzn !== null ? money(pkg.amountMzn) : null]
-        .filter(Boolean)
-        .join(" · "),
-    })),
+    fields: [
+      ...candidates.map((pkg) => ({
+        name: `pkg_${pkg.id}`,
+        kind: "checkbox" as const,
+        label: [`Pacote #${pkg.packageNo}`, pkg.weightKg !== null ? formatKg(pkg.weightKg) : null, pkg.amountMzn !== null ? money(pkg.amountMzn) : null]
+          .filter(Boolean)
+          .join(" · "),
+      })),
+      ...(exceptional && !counter
+        ? [{ name: "reason", label: "Motivo da intervenção", kind: "textarea" as const, required: true, hint: `Mínimo ${WEIGHT_REASON_MIN} caracteres. Fica na auditoria.` }]
+        : []),
+    ],
     submit: async (values) => {
       const packageIds = selectedPackageIds(values);
       if (packageIds.length === 0 && topUp <= 0) throw new Error("Escolha pelo menos um pacote.");
+      const reason = exceptional && !counter
+        ? requiredReason(values.reason, `Indique o motivo da intervenção (mínimo ${WEIGHT_REASON_MIN} caracteres).`)
+        : null;
+      if (reason?.error) throw new Error(reason.error);
       try {
         if (counter) {
           const result = await billingWrite<WeightRequestResult>(weightChargeRequestPath(view.orderId), "POST", { packageIds });
           onDone(requestOutcomeMessage(result), result.status === "REJECTED");
         } else {
-          const result = await billingWrite<WeightChargeResult>(weightChargesPath(view.orderId), "POST", { packageIds });
+          const body = reason ? { packageIds, reason: reason.value } : { packageIds };
+          const result = await billingWrite<WeightChargeResult>(weightChargesPath(view.orderId), "POST", body);
           onDone(`Cobrança ${result.chargeNo} criada: ${money(result.totalAmountMzn)}.`, false);
         }
       } catch (failure) {
@@ -355,15 +375,21 @@ function newChargeRequest(view: OrderView, counter: boolean, exceptional: boolea
 }
 
 /** As Finanças cancelam uma cobrança por pagar (os pacotes voltam a «por cobrar»). */
-function cancelChargeRequest(charge: WeightChargeView, onDone: () => void): ActionRequest {
+function cancelChargeRequest(charge: WeightChargeView, exceptional: boolean, onDone: () => void): ActionRequest {
+  const min = interventionMin(exceptional, CANCEL_REASON_MIN);
   return {
     title: `Cancelar a cobrança ${charge.chargeNo}`,
-    message: "Os pacotes desta cobrança voltam a ficar por cobrar. Uma cobrança paga nunca se cancela (usa-se o reembolso).",
+    message: [
+      "Os pacotes desta cobrança voltam a ficar por cobrar. Uma cobrança paga nunca se cancela (usa-se o reembolso).",
+      exceptional ? "Como SUPER_ADMIN, o motivo serve de motivo da intervenção." : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
     confirmLabel: "Cancelar cobrança",
     danger: true,
-    fields: [{ name: "reason", label: "Motivo", kind: "textarea", required: true, hint: `Mínimo ${CANCEL_REASON_MIN} caracteres. Fica na auditoria.` }],
+    fields: [{ name: "reason", label: "Motivo", kind: "textarea", required: true, hint: `Mínimo ${min} caracteres. Fica na auditoria.` }],
     submit: async (values) => {
-      const reason = requiredReason(values.reason, `Indique o motivo do cancelamento (mínimo ${CANCEL_REASON_MIN} caracteres).`, CANCEL_REASON_MIN);
+      const reason = requiredReason(values.reason, `Indique o motivo do cancelamento (mínimo ${min} caracteres).`, min);
       if (reason.error) throw new Error(reason.error);
       try {
         await billingWrite(weightCancelChargePath(charge.id), "POST", { reason: reason.value });
@@ -430,18 +456,22 @@ function confirmTransferDialog(payment: WeightPaymentView, exceptional: boolean,
     message: [
       `Confirme o valor que entrou de facto na conta. A cobrança é de ${money(payment.expectedAmountMzn)}; um valor diferente é recusado (rejeite o comprovativo e, se o cliente pagou a mais, trate-o como reembolso).`,
       "A cobrança fica paga e o recebimento fica por reconciliar. Quem enviou o comprovativo não o pode confirmar.",
-      exceptional ? "Como SUPER_ADMIN, fica registado como intervenção excepcional." : "",
+      exceptional ? `Como SUPER_ADMIN, indique o motivo da intervenção (mínimo ${WEIGHT_REASON_MIN} caracteres).` : "",
     ]
       .filter(Boolean)
       .join(" "),
     confirmLabel: "Confirmar pagamento",
     fields: [
       { name: "receivedAmount", label: "Valor recebido (MZN)", required: true, inputMode: "decimal", hint: AMOUNT_FIELD_HINT },
-      { name: "note", label: "Nota (opcional)", kind: "textarea", maxLength: 1000 },
+      exceptional
+        ? { name: "note", label: "Motivo da intervenção", kind: "textarea", required: true, maxLength: 1000, hint: `Mínimo ${WEIGHT_REASON_MIN} caracteres.` }
+        : { name: "note", label: "Nota (opcional)", kind: "textarea", maxLength: 1000 },
     ],
     submit: async (values) => {
       const amountError = exactAmountError(values.receivedAmount, payment.expectedAmountMzn);
       if (amountError) throw new Error(amountError);
+      const reason = exceptional ? requiredReason(values.note, `Indique o motivo da intervenção (mínimo ${WEIGHT_REASON_MIN} caracteres).`) : null;
+      if (reason?.error) throw new Error(reason.error);
       try {
         await billingWrite(weightConfirmPaymentPath(payment.id), "POST", {
           receivedAmountMzn: parseMoneyInput(values.receivedAmount),
@@ -456,15 +486,21 @@ function confirmTransferDialog(payment: WeightPaymentView, exceptional: boolean,
 }
 
 /** As Finanças rejeitam o comprovativo: a cobrança volta a estar por pagar. */
-function rejectTransferDialog(payment: WeightPaymentView, onDone: () => void): ActionRequest {
+function rejectTransferDialog(payment: WeightPaymentView, exceptional: boolean, onDone: () => void): ActionRequest {
+  const min = interventionMin(exceptional, REJECT_NOTE_MIN);
   return {
     title: "Rejeitar o comprovativo",
-    message: "A cobrança volta a estar por pagar e o cliente pode enviar outro comprovativo.",
+    message: [
+      "A cobrança volta a estar por pagar e o cliente pode enviar outro comprovativo.",
+      exceptional ? "Como SUPER_ADMIN, o motivo serve de motivo da intervenção." : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
     confirmLabel: "Rejeitar comprovativo",
     danger: true,
-    fields: [{ name: "note", label: "Motivo", kind: "textarea", required: true, hint: `Mínimo ${REJECT_NOTE_MIN} caracteres.` }],
+    fields: [{ name: "note", label: "Motivo", kind: "textarea", required: true, hint: `Mínimo ${min} caracteres.` }],
     submit: async (values) => {
-      const note = requiredReason(values.note, `Indique o motivo da rejeição (mínimo ${REJECT_NOTE_MIN} caracteres).`, REJECT_NOTE_MIN);
+      const note = requiredReason(values.note, `Indique o motivo da rejeição (mínimo ${min} caracteres).`, min);
       if (note.error) throw new Error(note.error);
       try {
         await billingWrite(weightRejectPaymentPath(payment.id), "POST", { note: note.value });
@@ -510,7 +546,7 @@ function counterPaymentDialog(charge: WeightChargeView, exceptional: boolean, on
     message: [
       `Registe o valor recebido ao balcão. A cobrança é de ${money(charge.totalAmountMzn)}; só o valor exacto é aceite.`,
       "A cobrança fica paga e o recebimento fica por reconciliar por outra pessoa das Finanças.",
-      exceptional ? "Como SUPER_ADMIN, fica registado como intervenção excepcional." : "",
+      exceptional ? `Como SUPER_ADMIN, indique o motivo da intervenção (mínimo ${WEIGHT_REASON_MIN} caracteres).` : "",
     ]
       .filter(Boolean)
       .join(" "),
@@ -518,11 +554,15 @@ function counterPaymentDialog(charge: WeightChargeView, exceptional: boolean, on
     fields: [
       { name: "amount", label: "Valor recebido (MZN)", required: true, inputMode: "decimal", hint: AMOUNT_FIELD_HINT },
       { name: "reference", label: "Referência (opcional)", maxLength: 120, hint: "Ex.: número do talão ou da transacção feita na hora." },
-      { name: "note", label: "Nota (opcional)", kind: "textarea", maxLength: 1000 },
+      exceptional
+        ? { name: "note", label: "Motivo da intervenção", kind: "textarea", required: true, maxLength: 1000, hint: `Mínimo ${WEIGHT_REASON_MIN} caracteres.` }
+        : { name: "note", label: "Nota (opcional)", kind: "textarea", maxLength: 1000 },
     ],
     submit: async (values) => {
       const amountError = exactAmountError(values.amount, charge.totalAmountMzn);
       if (amountError) throw new Error(amountError);
+      const reason = exceptional ? requiredReason(values.note, `Indique o motivo da intervenção (mínimo ${WEIGHT_REASON_MIN} caracteres).`) : null;
+      if (reason?.error) throw new Error(reason.error);
       try {
         await billingWrite(weightCounterPaymentPath(charge.id), "POST", {
           amountMzn: parseMoneyInput(values.amount),
@@ -582,6 +622,68 @@ export function resolveShortfallDialog(shortfall: WeightShortfallView, onDone: (
   };
 }
 
+// ───────────────────────────── fase 3.6: dispensas de pagamento ─────────────────────────────
+
+/** A operação pede a dispensa de pagamento de pacotes por cobrar; as Finanças decidem depois. */
+function requestWaiverDialog(view: OrderView, onDone: (result: WeightWaiverResult) => void): ActionRequest {
+  return {
+    title: "Pedir dispensa de pagamento",
+    message:
+      "Escolha os pacotes que o cliente não vai pagar e explique porquê. O pedido fica à espera das Finanças; enquanto isso, estes pacotes não entram em cobranças. Quem pede não pode decidir.",
+    confirmLabel: "Pedir dispensa",
+    fields: [
+      ...waivablePackages(view).map((pkg) => ({
+        name: `pkg_${pkg.id}`,
+        kind: "checkbox" as const,
+        label: [`Pacote #${pkg.packageNo}`, pkg.weightKg !== null ? formatKg(pkg.weightKg) : null, pkg.amountMzn !== null ? money(pkg.amountMzn) : null]
+          .filter(Boolean)
+          .join(" · "),
+      })),
+      { name: "justification", label: "Justificação", kind: "textarea" as const, required: true, maxLength: 1000, hint: `Mínimo ${WAIVER_JUSTIFICATION_MIN} caracteres. As Finanças lêem-na para decidir.` },
+    ],
+    submit: async (values) => {
+      const packageIds = selectedPackageIds(values);
+      if (packageIds.length === 0) throw new Error("Escolha pelo menos um pacote.");
+      const justification = requiredReason(values.justification, `Justifique o pedido (mínimo ${WAIVER_JUSTIFICATION_MIN} caracteres).`, WAIVER_JUSTIFICATION_MIN);
+      if (justification.error) throw new Error(justification.error);
+      try {
+        onDone(await billingWrite<WeightWaiverResult>(weightRequestWaiverPath(view.orderId), "POST", { packageIds, justification: justification.value }));
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível pedir a dispensa."));
+      }
+    },
+  };
+}
+
+/** As Finanças autorizam (pacotes dispensados, nunca mais cobrados) ou rejeitam (continuam por cobrar), sempre com nota. */
+function decideWaiverDialog(waiver: WeightWaiverView, authorize: boolean, exceptional: boolean, onDone: () => void): ActionRequest {
+  return {
+    title: authorize ? "Autorizar a dispensa de pagamento" : "Rejeitar a dispensa de pagamento",
+    message: [
+      authorize
+        ? `Os pacotes ${packages(waiver.packageNos)} (${money(waiver.totalAmountMzn)}) ficam dispensados: nunca mais são cobrados e deixam de contar para a taxa mínima.`
+        : `Os pacotes ${packages(waiver.packageNos)} continuam por cobrar.`,
+      "Quem pediu a dispensa não a pode decidir.",
+      exceptional ? "Como SUPER_ADMIN, a nota serve de motivo da intervenção." : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+    confirmLabel: authorize ? "Autorizar dispensa" : "Rejeitar dispensa",
+    danger: authorize,
+    fields: [{ name: "note", label: authorize ? "Porque autoriza" : "Motivo da rejeição", kind: "textarea", required: true, hint: `Mínimo ${WAIVER_NOTE_MIN} caracteres. Fica na auditoria.` }],
+    submit: async (values) => {
+      const note = requiredReason(values.note, `Escreva a nota da decisão (mínimo ${WAIVER_NOTE_MIN} caracteres).`, WAIVER_NOTE_MIN);
+      if (note.error) throw new Error(note.error);
+      try {
+        await billingWrite((authorize ? weightAuthorizeWaiverPath : weightRejectWaiverPath)(waiver.id), "POST", { note: note.value });
+        onDone();
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível guardar a decisão."));
+      }
+    },
+  };
+}
+
 /** Acções da página (abrem o diálogo; o resultado aparece numa mensagem e a vista volta a ser consultada). */
 type Actions = {
   receive: () => void;
@@ -601,6 +703,10 @@ type Actions = {
   counterPayment: (charge: WeightChargeView) => void;
   courierPayment: (due: WeightDueChargeView) => void;
   resolveShortfall: (shortfall: WeightShortfallView) => void;
+  requestWaiver: () => void;
+  decideWaiver: (waiver: WeightWaiverView, authorize: boolean) => void;
+  /** Email de quem está ligado: esconde a decisão a quem pediu (o backend recusa sempre). */
+  me: string | null;
 };
 
 /** Detalhe da cobrança por peso de uma encomenda. Cada secção só aparece se o backend a enviou. */
@@ -645,7 +751,12 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
       createCharge: () =>
         open(newChargeRequest(view, false, Boolean(allowedOperation(view, "MANAGE_CHARGES")?.exceptional), setNotice)),
       requestCharge: () => open(newChargeRequest(view, true, false, setNotice)),
-      cancelCharge: (charge) => open(cancelChargeRequest(charge, () => setNotice(`Cobrança ${charge.chargeNo} cancelada.`))),
+      cancelCharge: (charge) =>
+        open(
+          cancelChargeRequest(charge, Boolean(allowedOperation(view, "MANAGE_CHARGES")?.exceptional), () =>
+            setNotice(`Cobrança ${charge.chargeNo} cancelada.`),
+          ),
+        ),
       requestCancel: (charge) => open(requestCancelRequest(charge, setNotice)),
       decide: (request, approve) =>
         open(
@@ -660,7 +771,11 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
           ),
         ),
       rejectTransfer: (payment) =>
-        open(rejectTransferDialog(payment, () => setNotice("Comprovativo rejeitado: a cobrança volta a estar por pagar."))),
+        open(
+          rejectTransferDialog(payment, Boolean(allowedOperation(view, "REVIEW_TRANSFER")?.exceptional), () =>
+            setNotice("Comprovativo rejeitado: a cobrança volta a estar por pagar."),
+          ),
+        ),
       voidPayment: (payment) =>
         open(
           voidPaymentDialog(payment, Boolean(allowedOperation(view, "VOID_WEIGHT_PAYMENT")?.exceptional), () =>
@@ -676,6 +791,19 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
       courierPayment: (due) =>
         open(courierPaymentDialog(due, () => setNotice(`Dinheiro registado: cobrança ${due.chargeNo} paga, dinheiro em mão do estafeta.`))),
       resolveShortfall: (shortfall) => open(resolveShortfallDialog(shortfall, () => setNotice("Falta do estafeta resolvida."))),
+      requestWaiver: () =>
+        open(
+          requestWaiverDialog(view, (result) =>
+            setNotice(`Dispensa pedida (${result.packageCount} pacote(s), ${money(result.totalAmountMzn)}): fica à espera das Finanças.`),
+          ),
+        ),
+      decideWaiver: (waiver, authorize) =>
+        open(
+          decideWaiverDialog(waiver, authorize, Boolean(allowedOperation(view, "AUTHORIZE_PAYMENT_WAIVER")?.exceptional), () =>
+            setNotice(authorize ? "Dispensa autorizada: os pacotes não voltam a ser cobrados." : "Dispensa rejeitada: os pacotes continuam por cobrar."),
+          ),
+        ),
+      me: profile?.email ?? null,
     };
   }
 
@@ -688,7 +816,7 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
             Cobrança por peso {data?.orderCode ? `· ${data.orderCode}` : `· encomenda ${orderId}`}
           </h1>
           <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
-            Pacotes, recepção, taxa mínima, cobranças e pagamentos. Dispensas e levantamentos chegam nas próximas fases.
+            Pacotes, recepção, taxa mínima, cobranças, pagamentos e dispensas. Os levantamentos chegam numa próxima fase.
           </p>
         </div>
       </header>
@@ -740,7 +868,7 @@ function Body({ view, actions }: { view: OrderView; actions: Actions }) {
       {view.charges ? <ChargesSection view={view} actions={actions} /> : null}
       {view.payments ? <PaymentsSection view={view} actions={actions} /> : null}
       {view.pickups ? <PickupsSection view={view} /> : null}
-      {view.waivers ? <WaiversSection view={view} /> : null}
+      {view.waivers ? <WaiversSection view={view} actions={actions} /> : null}
       {view.requests ? <RequestsSection view={view} actions={actions} /> : null}
       {view.finance ? <FinanceSection view={view} actions={actions} /> : null}
     </>
@@ -1162,10 +1290,21 @@ function PickupsSection({ view }: { view: OrderView }) {
   );
 }
 
-function WaiversSection({ view }: { view: OrderView }) {
+function WaiversSection({ view, actions }: { view: OrderView; actions: Actions }) {
   const list = view.waivers!;
+  const allowed = waiverActions(view, actions.me);
   return (
-    <Section title="Dispensas de pagamento">
+    <Section
+      title="Dispensas de pagamento"
+      description="A operação pede, as Finanças decidem. Quem pede nunca decide."
+      action={
+        allowed.request ? (
+          <button type="button" className={`${smallButton} min-h-11 px-4 text-sm`} onClick={actions.requestWaiver}>
+            Pedir dispensa
+          </button>
+        ) : null
+      }
+    >
       {list.length === 0 ? (
         <EmptyNote>Sem pedidos de dispensa.</EmptyNote>
       ) : (
@@ -1185,6 +1324,20 @@ function WaiversSection({ view }: { view: OrderView }) {
                 <Fact label="Justificação">{text(waiver.justification)}</Fact>
                 {waiver.decisionNote !== null ? <Fact label="Nota da decisão">{text(waiver.decisionNote)}</Fact> : null}
               </div>
+              {allowed.decide(waiver) ? (
+                <div className="mt-3 flex flex-wrap gap-2 border-t border-[var(--color-border)] pt-3">
+                  <button type="button" className={`${primaryButton} min-h-11 px-4 text-sm`} onClick={() => actions.decideWaiver(waiver, true)}>
+                    Autorizar dispensa
+                  </button>
+                  <button
+                    type="button"
+                    className={`${smallButton} min-h-11 px-4 text-[var(--color-danger)]`}
+                    onClick={() => actions.decideWaiver(waiver, false)}
+                  >
+                    Rejeitar dispensa
+                  </button>
+                </div>
+              ) : null}
             </article>
           ))}
         </div>

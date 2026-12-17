@@ -939,3 +939,72 @@ export function canResolveShortfall(
   const allowed = view ? Boolean(allowedOperation(view, "RESOLVE_COURIER_SHORTFALL")) : roleAllows;
   return allowed && shortfall.status === "OPEN";
 }
+
+// ───────────────────────────── fase 3.6: dispensas de pagamento e motivo do SUPER_ADMIN ─────────────────────────────
+// Regras do backend (WeightPaymentWaiverService): a operação pede (justificação ≥ 20), as Finanças decidem sempre com
+// nota (≥ 10, decisão 13), quem pede nunca decide. Decisão 12: o SUPER_ADMIN indica sempre o motivo (≥ 10) quando faz
+// uma operação das Finanças. O painel só ajuda a preencher; o backend volta a verificar tudo.
+
+export const WAIVER_JUSTIFICATION_MIN = 20;
+export const WAIVER_NOTE_MIN = 10;
+
+/** Cargos que vêem as dispensas (WAIVER_STATUS no backend): decide se a fila aparece na visão geral. */
+export const WEIGHT_WAIVER_READERS = ["ORDER_MANAGER", "FINANCE_MANAGER", "ADMIN", "SUPER_ADMIN"] as const;
+
+/** Mínimo de uma nota/motivo: numa intervenção do SUPER_ADMIN nunca menos de WEIGHT_REASON_MIN (decisão 12). */
+export function interventionMin(exceptional: boolean, base = 0) {
+  return exceptional ? Math.max(base, WEIGHT_REASON_MIN) : base;
+}
+
+/** Pedir dispensa (operação) — JSON {packageIds, justification}. */
+export function weightRequestWaiverPath(orderId: string | number) {
+  return `${WEIGHT_API}/orders/${idOrThrow(orderId)}/waivers`;
+}
+
+/** Autorizar dispensa (Finanças) — JSON {note}. */
+export function weightAuthorizeWaiverPath(waiverId: string | number) {
+  return `${WEIGHT_API}/waivers/${idOrThrow(waiverId)}/authorize`;
+}
+
+/** Rejeitar dispensa (Finanças) — JSON {note}. */
+export function weightRejectWaiverPath(waiverId: string | number) {
+  return `${WEIGHT_API}/waivers/${idOrThrow(waiverId)}/reject`;
+}
+
+/** Fila das dispensas à espera de decisão (todas as encomendas). */
+export const weightPendingWaiversPath = `${WEIGHT_API}/waivers/pending`;
+
+export type WeightWaiverResult = { waiverId: number; status: WaiverStatus; packageCount: number; totalAmountMzn: Money };
+
+export type WeightPendingWaiverView = {
+  id: number;
+  orderId: number;
+  orderCode: string | null;
+  packageNos: Array<number | null>;
+  packageCount: number;
+  totalAmountMzn: Money;
+  justification: string | null;
+  requestedBy: string | null;
+  requestedAt: string | null;
+};
+
+/** Pacotes que se podem dispensar: os mesmos que se podem cobrar (por cobrar, por levantar, sem dispensa pendente). */
+export function waivablePackages(view: Pick<WeightOrderView, "packages" | "waivers">) {
+  return chargeablePackages(view);
+}
+
+/**
+ * Botões das dispensas:
+ * - pedir: a operação (ou o SUPER_ADMIN) e há pacotes que se podem dispensar;
+ * - decidir: Finanças (ou SUPER_ADMIN, excepcional), pedido pendente e não foi a mesma pessoa a pedir.
+ */
+export function waiverActions(view: Pick<WeightOrderView, "allowedOperations" | "packages" | "waivers">, me: string | null) {
+  const decide = allowedOperation(view, "AUTHORIZE_PAYMENT_WAIVER");
+  const mine = (me ?? "").trim().toLowerCase();
+  return {
+    request: Boolean(allowedOperation(view, "REQUEST_PAYMENT_WAIVER")) && waivablePackages(view).length > 0,
+    decideExceptional: Boolean(decide?.exceptional),
+    decide: (waiver: Pick<WeightWaiverView, "status" | "requestedBy">) =>
+      Boolean(decide) && waiver.status === "PENDING" && (mine === "" || (waiver.requestedBy ?? "").trim().toLowerCase() !== mine),
+  };
+}

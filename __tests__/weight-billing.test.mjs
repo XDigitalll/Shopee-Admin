@@ -24,6 +24,16 @@ import {
   weightResolveShortfallPath,
   weightShortfallsPath,
   weightVoidPaymentPath,
+  WAIVER_JUSTIFICATION_MIN,
+  WAIVER_NOTE_MIN,
+  WEIGHT_WAIVER_READERS,
+  interventionMin,
+  waivablePackages,
+  waiverActions,
+  weightAuthorizeWaiverPath,
+  weightPendingWaiversPath,
+  weightRejectWaiverPath,
+  weightRequestWaiverPath,
   WEIGHT_REASON_MIN,
   allowedOperation,
   canDecideRequest,
@@ -81,6 +91,7 @@ test("proxy da cobranca por peso: so os GET aprovados (fase 0 e faltas do estafe
     ["payments/3/proof", "/admin/weight/payments/3/proof"],
     ["courier-shortfalls", "/admin/weight/courier-shortfalls"],
     ["courier-shortfalls/all", "/admin/weight/courier-shortfalls/all"],
+    ["waivers/pending", "/admin/weight/waivers/pending"],
   ];
   for (const [path, backend] of allowed) {
     assert.equal(resolveWeightBackendPath("GET", seg(path)), backend, path);
@@ -115,6 +126,9 @@ test("proxy da cobranca por peso: so as escritas aprovadas (fase 2 e 3.1 a 3.4)"
     "charges/9/counter-payments",
     "charges/9/courier-payments",
     "courier-shortfalls/4/resolve",
+    "orders/42/waivers",
+    "waivers/8/authorize",
+    "waivers/8/reject",
   ];
   for (const path of writes) {
     assert.equal(resolveWeightBackendPath("POST", seg(path)), `/admin/weight/${path}`, path);
@@ -146,7 +160,13 @@ test("proxy da cobranca por peso: so as escritas aprovadas (fase 2 e 3.1 a 3.4)"
     "charges/abc/cancel",
     "charge-requests/5",
     "charge-requests/5/approve",
-    "orders/42/waivers",
+    "orders/42/waivers/8",
+    "waivers",
+    "waivers/8",
+    "waivers/8/approve",
+    "waivers/8/decision",
+    "waivers/abc/reject",
+    "waivers/pending",
     "payments/3",
     "payments/3/proof",
     "payments/3/delete",
@@ -185,6 +205,11 @@ test("proxy da cobranca por peso: recusa caminhos, ids e segmentos fora da lista
     "courier-shortfalls/4",
     "courier-shortfalls/4/resolve",
     "courier-shortfalls/open",
+    "orders/42/waivers",
+    "waivers",
+    "waivers/8",
+    "waivers/8/authorize",
+    "waivers/pending/all",
     // Fase 3.0: as ligações temporárias antigas deixaram de existir.
     "packages/7/scale-photo-url",
     "photos/9/url",
@@ -410,6 +435,8 @@ test("modulo de peso: so as escritas aprovadas, sempre por billingWrite (chave d
     "billingWrite<WeightPackageReceived>(weightReceivePackagePath(orderId)",
     "billingWrite<WeightRequestResult>(weightCancelRequestPath(charge.id)",
     "billingWrite<WeightRequestResult>(weightChargeRequestPath(view.orderId)",
+    "billingWrite<WeightWaiverResult>(weightRequestWaiverPath(view.orderId)",
+    "billingWrite((authorize ? weightAuthorizeWaiverPath : weightRejectWaiverPath)(waiver.id)",
   ].sort());
   assert.match(view, /billingWrite<WeightPackageReceived>\(weightReceivePackagePath\(orderId\), "POST", form\)/);
   // O codigo de levantamento e do cliente: o painel nunca o mostra.
@@ -729,7 +756,9 @@ test("fase 3.3: resultado do pedido ao balcao (recusa do sistema nao e um erro e
 
 test("fase 3.3: no painel o cliente nunca indica valores (so pacotes) e a recusa aparece como erro", () => {
   const view = read("components/admin/weight/weight-order-view.tsx");
-  assert.match(view, /billingWrite<WeightChargeResult>\(weightChargesPath\(view\.orderId\), "POST", \{ packageIds \}\)/);
+  // Fase 3.6 (decisão 12): só pacotes e, para o SUPER_ADMIN, o motivo da intervenção.
+  assert.match(view, /const body = reason \? \{ packageIds, reason: reason\.value \} : \{ packageIds \};/);
+  assert.match(view, /billingWrite<WeightChargeResult>\(weightChargesPath\(view\.orderId\), "POST", body\)/);
   assert.match(view, /billingWrite<WeightRequestResult>\(weightChargeRequestPath\(view\.orderId\), "POST", \{ packageIds \}\)/);
   assert.match(view, /onDone\(requestOutcomeMessage\(result\), result\.status === "REJECTED"\)/);
   assert.match(view, /tone=\{notice\.failed \? "error" : "success"\}/);
@@ -837,4 +866,65 @@ test("fase 3.4: estados e etiquetas novas; valores enviados sempre validados", (
   assert.match(view, /receivedAmountMzn: parseMoneyInput\(values\.receivedAmount\)/);
   assert.match(view, /amountMzn: parseMoneyInput\(values\.amount\)/);
   assert.equal((view.match(/exactAmountError\(/g) ?? []).length, 3, "confirmar, balcao e estafeta validam o valor exacto");
+});
+
+// ───────────────────────────── fase 3.6: dispensas de pagamento e motivo do SUPER_ADMIN ─────────────────────────────
+
+test("fase 3.6: caminhos das dispensas, so com ids validos e na lista do proxy", () => {
+  assert.equal(weightRequestWaiverPath(42), "/api/admin/weight/orders/42/waivers");
+  assert.equal(weightAuthorizeWaiverPath("8"), "/api/admin/weight/waivers/8/authorize");
+  assert.equal(weightRejectWaiverPath(8), "/api/admin/weight/waivers/8/reject");
+  assert.equal(weightPendingWaiversPath, "/api/admin/weight/waivers/pending");
+  const builders = [weightRequestWaiverPath, weightAuthorizeWaiverPath, weightRejectWaiverPath];
+  for (const bad of ["abc", "../1", "-1", 0, 1.5, ""]) {
+    for (const build of builders) assert.throws(() => build(bad), /invalido/, String(bad));
+  }
+  for (const build of builders) {
+    const path = build(1).replace("/api/admin/weight/", "");
+    assert.ok(resolveWeightBackendPath("POST", seg(path)), path);
+    assert.equal(resolveWeightBackendPath("GET", seg(path)), null, path);
+  }
+  assert.ok(resolveWeightBackendPath("GET", seg("waivers/pending")));
+  assert.equal(resolveWeightBackendPath("POST", seg("waivers/pending")), null);
+});
+
+test("fase 3.6: pedir so com pacotes por cobrar; decidir so Financas, pendente e nunca quem pediu", () => {
+  const pkg = (id, packageNo, billingStatus, extra = {}) => ({ id, packageNo, physicalStatus: "RECEIVED", billingStatus, pickupStatus: "AWAITING_PICKUP", ...extra });
+  const packages = [pkg(1, 1, "UNBILLED"), pkg(2, 2, "UNBILLED"), pkg(3, 3, "PAID"), pkg(4, 4, "UNBILLED", { physicalStatus: "VOIDED" }),
+    pkg(5, 5, "UNBILLED", { pickupStatus: "PICKED_UP" }), pkg(6, 6, "IN_CHARGE")];
+  const waivers = [{ id: 7, status: "PENDING", packageNos: [2], requestedBy: "om@test" }];
+  assert.deepEqual(waivablePackages({ packages, waivers }).map((p) => p.packageNo), [1]);
+  const ops = (...names) => ({ ...OPS(...names), packages, waivers });
+  assert.equal(waiverActions(ops("REQUEST_PAYMENT_WAIVER"), "om@test").request, true);
+  assert.equal(waiverActions(ops(), "om@test").request, false);
+  assert.equal(waiverActions({ ...ops("REQUEST_PAYMENT_WAIVER"), packages: [pkg(3, 3, "PAID")] }, "om@test").request, false);
+  const fin = waiverActions(ops("AUTHORIZE_PAYMENT_WAIVER"), "fin@test");
+  assert.equal(fin.decide({ status: "PENDING", requestedBy: "om@test" }), true);
+  assert.equal(fin.decide({ status: "AUTHORIZED", requestedBy: "om@test" }), false);
+  assert.equal(fin.decide({ status: "REJECTED", requestedBy: "om@test" }), false);
+  // Quem pediu nunca decide (o backend recusa sempre; o painel esconde os botões).
+  assert.equal(waiverActions(ops("AUTHORIZE_PAYMENT_WAIVER"), " OM@Test ").decide({ status: "PENDING", requestedBy: "om@test" }), false);
+  assert.equal(waiverActions(ops("REQUEST_PAYMENT_WAIVER"), "fin@test").decide({ status: "PENDING", requestedBy: "om@test" }), false);
+  const sa = waiverActions({ ...ops(), allowedOperations: [{ operation: "AUTHORIZE_PAYMENT_WAIVER", label: "x", exceptional: true }] }, "sa@test");
+  assert.equal(sa.decideExceptional, true);
+  assert.equal(WAIVER_JUSTIFICATION_MIN, 20);
+  assert.equal(WAIVER_NOTE_MIN, 10);
+  assert.deepEqual([...WEIGHT_WAIVER_READERS].sort(), ["ADMIN", "FINANCE_MANAGER", "ORDER_MANAGER", "SUPER_ADMIN"]);
+});
+
+test("fase 3.6: o SUPER_ADMIN indica sempre o motivo nas operacoes das Financas (decisao 12)", () => {
+  assert.equal(interventionMin(false, 5), 5);
+  assert.equal(interventionMin(true, 5), 10);
+  assert.equal(interventionMin(true, 20), 20);
+  assert.equal(interventionMin(false), 0);
+  const view = read("components/admin/weight/weight-order-view.tsx");
+  // Criar cobrança envia o motivo; confirmar e balcão exigem a nota; cancelar e rejeitar sobem o mínimo.
+  assert.match(view, /reason \? \{ packageIds, reason: reason\.value \} : \{ packageIds \}/);
+  assert.equal((view.match(/label: "Motivo da intervenção"/g) ?? []).length, 3, "criar cobranca, confirmar e balcao");
+  assert.match(view, /cancelChargeRequest\(charge, Boolean\(allowedOperation\(view, "MANAGE_CHARGES"\)\?\.exceptional\)/);
+  assert.match(view, /rejectTransferDialog\(payment, Boolean\(allowedOperation\(view, "REVIEW_TRANSFER"\)\?\.exceptional\)/);
+  assert.match(view, /decideWaiverDialog\(waiver, authorize, Boolean\(allowedOperation\(view, "AUTHORIZE_PAYMENT_WAIVER"\)\?\.exceptional\)/);
+  const overview = read("components/admin/weight/weight-overview-view.tsx");
+  assert.match(overview, /canPerform\(profile, WEIGHT_WAIVER_READERS\)/);
+  assert.match(overview, /useWeightResource<WeightPendingWaiverView\[\]>\(weightPendingWaiversPath\)/);
 });
