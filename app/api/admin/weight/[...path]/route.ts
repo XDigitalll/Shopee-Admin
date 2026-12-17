@@ -6,8 +6,9 @@ import { isWeightFileBackendPath, resolveWeightBackendPath, weightFileType, type
 type RouteContext = { params: Promise<{ path: string[] }> };
 
 // Cobrança por peso. Encaminha só os endpoints da lista fechada (weight-proxy.ts), sem parâmetros de consulta:
-// os GET de consulta e, na fase 2, o POST de recepção de pacote (multipart com a fotografia da balança, corpo em bytes
-// e Idempotency-Key preservada). A sessão segue pelo cookie httpOnly através de fetchBackend (o browser nunca vê o
+// os GET de consulta e as escritas aprovadas (fase 2: recepção de pacote; fases 3.1 e 3.2: tarifa, taxa mínima,
+// correcção, anulação, declarar e reabrir a recepção), com o corpo em bytes (JSON ou multipart, Content-Type do
+// browser) e a Idempotency-Key preservada. A sessão segue pelo cookie httpOnly através de fetchBackend (o browser nunca vê o
 // token). PUT, PATCH e DELETE não são exportados, por isso o Next responde 405 sem chamar o backend.
 // Fase 3.0: os ficheiros privados (fotografias e comprovativos) passam em BYTES, em stream, sem ligação temporária.
 async function proxy(request: NextRequest, context: RouteContext, method: WeightProxyMethod) {
@@ -45,7 +46,7 @@ async function proxy(request: NextRequest, context: RouteContext, method: Weight
     return jsonErrorPayload(
       payload,
       backendResponse.status,
-      method === "GET" ? "Nao foi possivel consultar a cobranca por peso." : "Nao foi possivel registar o pacote.",
+      method === "GET" ? "Nao foi possivel consultar a cobranca por peso." : "Nao foi possivel concluir a operacao.",
     );
   }
 

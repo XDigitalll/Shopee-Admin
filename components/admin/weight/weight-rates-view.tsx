@@ -2,12 +2,35 @@
 
 import { useState } from "react";
 
-import { EmptyNote, Fact, Section, StatusPill, dateTime, money } from "@/components/admin/billing/ui";
+import {
+  ActionDialog,
+  EmptyNote,
+  Fact,
+  Section,
+  StatusPill,
+  billingWrite,
+  dateTime,
+  money,
+  primaryButton,
+  type ActionRequest,
+} from "@/components/admin/billing/ui";
 import { AdminBanner } from "@/components/admin/feedback-state";
 import { WeightBackLink, WeightLoadError, WeightLoading, text, useWeightResource } from "@/components/admin/weight/weight-common";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { hasPermission } from "@/lib/admin/permissions";
-import { rateTiming, weightRatesPath, type WeightRatesView as RatesView, type WeightRateView } from "@/lib/admin/weight-billing";
+import {
+  MONEY_INPUT_ERROR,
+  WEIGHT_REASON_MIN,
+  localDateTimeToIso,
+  parseMoneyInput,
+  rateTiming,
+  weightDefineRatePath,
+  weightRatesPath,
+  weightWriteErrorMessage,
+  type WeightRateDefined,
+  type WeightRatesView as RatesView,
+  type WeightRateView,
+} from "@/lib/admin/weight-billing";
 
 const DENIED = "O seu cargo não consulta as tarifas da cobrança por peso.";
 
@@ -17,10 +40,65 @@ const TIMING: Record<ReturnType<typeof rateTiming>, { label: string; tone: "succ
   past: { label: "Anterior", tone: "neutral" },
 };
 
-/** Tarifas por kg: a que está em vigor e o histórico (só leitura). */
+/**
+ * Nova tarifa (fase 3.1). Nunca altera nem apaga as anteriores; pode valer já ou a partir de uma data futura. Na
+ * intervenção excepcional do SUPER_ADMIN a nota é o motivo e é obrigatória (decisão de 2026-12-17).
+ */
+function defineRateRequest(exceptional: boolean, onDone: (result: WeightRateDefined) => void): ActionRequest {
+  return {
+    title: "Definir nova tarifa por kg",
+    message:
+      "A nova tarifa aplica-se aos pacotes pesados a partir da data indicada. Os pacotes já pesados mantêm a tarifa que tinham.",
+    confirmLabel: "Guardar tarifa",
+    fields: [
+      { name: "ratePerKg", label: "Tarifa (MZN por kg)", required: true, inputMode: "decimal", maxLength: 18, hint: "Ex.: 850,00" },
+      { name: "effectiveFrom", label: "Em vigor a partir de", kind: "datetime", hint: "Vazio = a partir de agora. Não pode ser uma data passada." },
+      {
+        name: "note",
+        label: exceptional ? "Motivo da intervenção" : "Nota interna",
+        kind: "textarea",
+        required: exceptional,
+        hint: exceptional
+          ? `Obrigatório: é uma operação das Finanças (mínimo ${WEIGHT_REASON_MIN} caracteres). Fica registado com a tarifa.`
+          : "Opcional. Só as Finanças e o SUPER_ADMIN a vêem.",
+      },
+    ],
+    submit: async (values) => {
+      const ratePerKg = parseMoneyInput(values.ratePerKg ?? "");
+      if (!ratePerKg) throw new Error(MONEY_INPUT_ERROR);
+      const effectiveFrom = localDateTimeToIso(values.effectiveFrom);
+      if (effectiveFrom === undefined) throw new Error("Data de início inválida. Indique a data e a hora.");
+      const note = String(values.note ?? "").trim();
+      if (exceptional && note.length < WEIGHT_REASON_MIN) {
+        throw new Error(`Indique o motivo da intervenção (mínimo ${WEIGHT_REASON_MIN} caracteres).`);
+      }
+      const body: Record<string, unknown> = { ratePerKg };
+      if (effectiveFrom) body.effectiveFrom = effectiveFrom;
+      if (note) body.note = note;
+      try {
+        onDone(await billingWrite<WeightRateDefined>(weightDefineRatePath(), "POST", body));
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível guardar a tarifa."));
+      }
+    },
+  };
+}
+
+/** Tarifas por kg: a que está em vigor, o histórico e (Finanças) a definição de uma nova. */
 export function WeightRatesView() {
   const { profile } = useAdminAuth();
   const { data, error, loading, fetchedAt, reload } = useWeightResource<RatesView>(weightRatesPath());
+  const [dialog, setDialog] = useState<ActionRequest | null>(null);
+  const [notice, setNotice] = useState("");
+
+  function openDefine(rates: RatesView) {
+    setNotice("");
+    setDialog(
+      defineRateRequest(rates.defineIsExceptional, (result) =>
+        setNotice(`Tarifa de ${money(result.ratePerKg)} / kg guardada, em vigor a partir de ${dateTime(result.effectiveFrom)}.`),
+      ),
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -34,19 +112,37 @@ export function WeightRatesView() {
         </p>
       </header>
 
+      {notice ? <AdminBanner message={notice} tone="success" /> : null}
       {loading && !data ? <WeightLoading message="A obter as tarifas." /> : null}
       {error && !data ? <WeightLoadError error={error} onRetry={reload} deniedMessage={DENIED} /> : null}
-      {data ? <Body rates={data} now={fetchedAt ?? 0} /> : null}
+      {data ? <Body rates={data} now={fetchedAt ?? 0} onDefine={() => openDefine(data)} /> : null}
+      <ActionDialog
+        request={dialog}
+        onClose={() => setDialog(null)}
+        onDone={() => {
+          setDialog(null);
+          reload();
+        }}
+      />
     </div>
   );
 }
 
-function Body({ rates, now }: { rates: RatesView; now: number }) {
+function Body({ rates, now, onDefine }: { rates: RatesView; now: number; onDefine: () => void }) {
   const internal = rates.history.some((rate) => rate.note !== null || rate.createdBy !== null);
 
   return (
     <>
-      <Section title="Tarifa em vigor">
+      <Section
+        title="Tarifa em vigor"
+        action={
+          rates.canDefine ? (
+            <button type="button" className={`${primaryButton} min-h-11 px-4 text-sm`} onClick={onDefine}>
+              Definir nova tarifa
+            </button>
+          ) : null
+        }
+      >
         {rates.current ? (
           <div className="grid gap-4 sm:grid-cols-3">
             <Fact label="Tarifa">
@@ -66,7 +162,9 @@ function Body({ rates, now }: { rates: RatesView; now: number }) {
           <AdminBanner
             message={
               rates.canDefine
-                ? `O seu cargo pode definir tarifas${rates.defineIsExceptional ? " (como intervenção excepcional, registada na auditoria)" : ""}. Esta operação chega numa fase seguinte.`
+                ? rates.defineIsExceptional
+                  ? "Definir tarifas é uma operação das Finanças: como SUPER_ADMIN, só como intervenção excepcional, com motivo, registada com a tarifa."
+                  : "Uma nova tarifa nunca altera nem apaga as anteriores; fica no histórico."
                 : "Definir tarifas é uma operação das Finanças."
             }
           />

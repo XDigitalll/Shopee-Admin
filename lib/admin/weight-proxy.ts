@@ -1,7 +1,8 @@
 // Cobrança por peso — lista FECHADA dos endpoints que o painel pode chamar através de /api/admin/weight/**.
-// Fase 1: os cinco GET de consulta. Fase 2: uma única escrita, POST orders/:id/packages (recepção e pesagem de um
-// pacote). Fase 3.0: os três ficheiros privados chegam em BYTES (já não há ligações temporárias). Tudo o resto (outro método, outro caminho, ids inválidos, segmentos estranhos) é recusado com 404 sem
-// chegar ao backend.
+// Fase 1: os cinco GET de consulta. Fase 2: POST orders/:id/packages (recepção e pesagem de um pacote). Fase 3.0: os
+// três ficheiros privados chegam em BYTES (já não há ligações temporárias). Fase 3.1: nova tarifa e taxa mínima.
+// Fase 3.2: corrigir, anular, declarar todos recebidos e reabrir a recepção. Tudo o resto (outro método, outro
+// caminho, ids inválidos, segmentos estranhos) é recusado com 404 sem chegar ao backend.
 // A autorização efectiva é sempre do backend (SecurityConfig + @PreAuthorize + WeightVisibility).
 
 export type WeightProxyMethod = "GET" | "POST";
@@ -14,7 +15,15 @@ function compile(templates: string[]) {
 
 const WEIGHT_RULES: Record<WeightProxyMethod, RegExp[]> = {
   GET: compile(["orders/:id", "rates", "packages/:id/scale-photo", "photos/:id/file", "payments/:id/proof"]),
-  POST: compile(["orders/:id/packages"]),
+  POST: compile([
+    "orders/:id/packages",
+    "rates",
+    "orders/:id/minimum",
+    "packages/:id/corrections",
+    "packages/:id/void",
+    "orders/:id/reception/complete",
+    "orders/:id/reception/reopen",
+  ]),
 };
 
 /** Caminho do backend (/admin/weight/...) para um pedido ao BFF, ou null se não for permitido. */

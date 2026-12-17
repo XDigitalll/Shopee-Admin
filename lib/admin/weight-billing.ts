@@ -321,6 +321,34 @@ export function weightReceivePackagePath(orderId: string | number) {
 /** Resposta do backend ao registar um pacote (AdminWeightBillingController.PackageReceived). */
 export type WeightPackageReceived = { packageId: number; packageNo: number };
 
+// Fases 3.1 e 3.2: escritas (POST, Idempotency-Key estável via billingWrite).
+
+/** Nova tarifa por kg (JSON {ratePerKg, effectiveFrom?, note?}). Mesmo caminho da consulta, método POST. */
+export function weightDefineRatePath() {
+  return `${WEIGHT_API}/rates`;
+}
+
+export function weightMinimumPath(orderId: string | number) {
+  return `${WEIGHT_API}/orders/${idOrThrow(orderId)}/minimum`;
+}
+
+/** Correcção do peso (multipart: weightKg, reason, photo). */
+export function weightCorrectionPath(packageId: string | number) {
+  return `${WEIGHT_API}/packages/${idOrThrow(packageId)}/corrections`;
+}
+
+export function weightVoidPackagePath(packageId: string | number) {
+  return `${WEIGHT_API}/packages/${idOrThrow(packageId)}/void`;
+}
+
+export function weightReceptionPath(orderId: string | number, action: "complete" | "reopen") {
+  return `${WEIGHT_API}/orders/${idOrThrow(orderId)}/reception/${action}`;
+}
+
+/** Respostas do backend (AdminWeightBillingController). */
+export type WeightRateDefined = { rateId: number; ratePerKg: Money; effectiveFrom: string | null };
+export type WeightCorrectionResult = { packageId: number; applied: boolean; correctionId: number | null };
+
 /** Caminho da página de detalhe (painel). */
 export function weightOrderPagePath(orderId: string | number) {
   return `/admin/weight/orders/${idOrThrow(orderId)}`;
@@ -524,10 +552,91 @@ export function optionalPackageText(raw: string | null | undefined, label: strin
 
 /** Mensagem a mostrar quando o registo falha: a do backend, excepto quando o mesmo pedido ainda está a decorrer. */
 export function receivePackageErrorMessage(failure: unknown) {
+  return weightWriteErrorMessage(failure, "Não foi possível registar o pacote.");
+}
+
+/** Mensagem de uma escrita que falhou: a do backend, excepto quando o mesmo pedido ainda está a decorrer. */
+export function weightWriteErrorMessage(failure: unknown, fallback: string) {
   const code = failure && typeof failure === "object" && "code" in failure ? (failure as { code?: unknown }).code : undefined;
   if (code === "IDEMPOTENCY_IN_PROGRESS") {
-    return "Este registo ainda está a ser processado. Aguarde uns segundos e confirme a lista de pacotes antes de tentar de novo.";
+    return "Este pedido ainda está a ser processado. Aguarde uns segundos e actualize a página antes de tentar de novo.";
   }
   const message = failure instanceof Error ? failure.message.trim() : "";
-  return message || "Não foi possível registar o pacote.";
+  return message || fallback;
+}
+
+// ───────────────────────────── fases 3.1 e 3.2: tarifa, mínimo e operação dos pacotes ─────────────────────────────
+// As mesmas regras do backend (decisões de 2026-12-17); o painel avisa antes de enviar, quem decide é o backend.
+
+/** Motivo mínimo (correcção, anulação, reabertura) e motivo da intervenção excepcional do SUPER_ADMIN. */
+export const WEIGHT_REASON_MIN = 10;
+
+export const MONEY_INPUT_ERROR = "Indique um valor em MZN maior que zero, no máximo com 2 casas decimais.";
+
+/**
+ * Valor em MZN escrito no painel ("1 250,50", "850", "850.5") → texto com ponto para o backend, sem arredondar.
+ * Devolve null se não for válido: > 0, no máximo 2 casas decimais e 12 dígitos inteiros.
+ */
+export function parseMoneyInput(raw: string) {
+  const text = String(raw ?? "").trim().replace(/[\s ]/g, "").replace(",", ".");
+  const match = /^(\d{1,12})(?:\.(\d{1,2}))?$/.exec(text);
+  if (!match) return null;
+  const integer = match[1].replace(/^0+(?=\d)/, "");
+  const decimals = match[2] ?? "";
+  if (/^0+$/.test(integer) && /^0*$/.test(decimals)) return null;
+  return decimals ? `${integer}.${decimals}` : integer;
+}
+
+/**
+ * Data e hora do campo do navegador ("2026-12-18T08:00", hora local) → ISO-8601 com fuso, para o backend converter
+ * para o seu. Vazio → null (= agora). Inválida → undefined.
+ */
+export function localDateTimeToIso(raw: string | null | undefined): string | null | undefined {
+  const value = String(raw ?? "").trim();
+  if (!value) return null;
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(value)) return undefined;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
+
+/** Texto obrigatório com mínimo de caracteres (motivos); devolve o texto limpo ou a mensagem de erro. */
+export function requiredReason(raw: string | null | undefined, message: string, min = WEIGHT_REASON_MIN) {
+  const value = String(raw ?? "").trim();
+  return value.length >= min ? { value, error: null } : { value, error: message };
+}
+
+/** A operação vem na lista do backend para este utilizador (null = não pode). */
+export function allowedOperation(view: Pick<WeightOrderView, "allowedOperations">, operation: WeightOperation) {
+  return (view.allowedOperations ?? []).find((item) => item.operation === operation) ?? null;
+}
+
+/** Pacotes activos (não anulados). */
+export function activePackages(view: Pick<WeightOrderView, "packages">) {
+  return (view.packages ?? []).filter((pkg) => pkg.physicalStatus !== "VOIDED");
+}
+
+/**
+ * Botões por pacote. Só aparecem quando o cargo pode e o estado o permite (o backend volta a verificar tudo):
+ * - corrigir: pacote activo, fora de uma cobrança aberta e sem correcção à espera das Finanças;
+ * - anular: pacote activo, por cobrar e por levantar.
+ */
+export function packageActions(view: Pick<WeightOrderView, "allowedOperations">, pkg: WeightPackageView) {
+  const active = pkg.physicalStatus !== "VOIDED";
+  return {
+    correct: Boolean(allowedOperation(view, "CORRECT_WEIGHT")) && active && pkg.billingStatus !== "IN_CHARGE" && !pkg.correctionPending,
+    void:
+      Boolean(allowedOperation(view, "VOID_PACKAGE")) &&
+      active &&
+      pkg.billingStatus === "UNBILLED" &&
+      pkg.pickupStatus === "AWAITING_PICKUP",
+  };
+}
+
+/** Declarar todos recebidos (recepção aberta e há pacotes activos) e reabrir (recepção encerrada). */
+export function receptionActions(view: Pick<WeightOrderView, "allowedOperations" | "allPackagesReceivedAt" | "packages">) {
+  const open = view.allPackagesReceivedAt === null;
+  return {
+    complete: open && Boolean(allowedOperation(view, "DECLARE_ALL_RECEIVED")) && activePackages(view).length > 0,
+    reopen: !open && Boolean(allowedOperation(view, "REOPEN_RECEPTION")),
+  };
 }

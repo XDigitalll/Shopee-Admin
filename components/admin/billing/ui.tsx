@@ -112,7 +112,8 @@ export async function billingWrite<T>(path: string, method: "POST" | "PUT", body
 export type ActionField = {
   name: string;
   label: string;
-  kind?: "text" | "textarea" | "number" | "file" | "select" | "checkbox";
+  /** "datetime": data e hora locais do navegador (AAAA-MM-DDTHH:MM); quem envia converte para ISO com fuso. */
+  kind?: "text" | "textarea" | "number" | "file" | "select" | "checkbox" | "datetime";
   required?: boolean;
   hint?: string;
   options?: Array<{ value: string; label: string }>;
@@ -209,6 +210,13 @@ function ActionDialogBody({ request, onClose, onDone }: { request: ActionRequest
                 accept={field.accept ?? "image/*,application/pdf"}
                 className="block w-full text-sm"
                 onChange={(event) => setFiles((current) => ({ ...current, [field.name]: event.target.files?.[0] ?? null }))}
+              />
+            ) : field.kind === "datetime" ? (
+              <input
+                type="datetime-local"
+                className="admin-input w-full"
+                value={values[field.name] ?? ""}
+                onChange={(event) => setValues((current) => ({ ...current, [field.name]: event.target.value }))}
               />
             ) : field.kind === "checkbox" ? (
               <input

@@ -12,6 +12,7 @@ import {
   dateTime,
   money,
   primaryButton,
+  smallButton,
   type ActionRequest,
 } from "@/components/admin/billing/ui";
 import { AdminBanner } from "@/components/admin/feedback-state";
@@ -28,21 +29,36 @@ import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { humanizeOrderStatus } from "@/lib/admin/format";
 import { hasPermission } from "@/lib/admin/permissions";
 import {
+  MONEY_INPUT_ERROR,
   PACKAGE_TEXT_MAX,
   SCALE_PHOTO_ACCEPT,
   WEIGHT_INPUT_ERROR,
+  WEIGHT_REASON_MIN,
+  activePackages,
+  allowedOperation,
   formatKg,
   operationLabel,
   optionalPackageText,
+  packageActions,
+  parseMoneyInput,
   parseWeightKgInput,
   receivePackageErrorMessage,
+  receptionActions,
+  requiredReason,
   scalePhotoError,
   signedDifference,
+  weightCorrectionPath,
+  weightMinimumPath,
   weightOrderPath,
   weightReceivePackagePath,
+  weightReceptionPath,
   weightStatus,
+  weightVoidPackagePath,
+  weightWriteErrorMessage,
+  type WeightCorrectionResult,
   type WeightOrderView as OrderView,
   type WeightPackageReceived,
+  type WeightPackageView,
 } from "@/lib/admin/weight-billing";
 
 const DENIED =
@@ -95,6 +111,179 @@ function receivePackageRequest(orderId: number, onReceived: (result: WeightPacka
   };
 }
 
+// ───────────────────────────── fases 3.1 e 3.2 ─────────────────────────────
+
+/** Correcção do peso: fotografia da nova pesagem sempre obrigatória (decisão de 2026-12-17). */
+function correctWeightRequest(pkg: WeightPackageView, onDone: (result: WeightCorrectionResult) => void): ActionRequest {
+  const paid = pkg.billingStatus === "PAID" || pkg.billingStatus === "PAYMENT_WAIVED";
+  return {
+    title: `Corrigir o peso do pacote #${pkg.packageNo}`,
+    message: paid
+      ? "Este pacote já foi pago ou dispensado: a correcção fica à espera da aprovação das Finanças e só depois muda o peso."
+      : "O novo peso aplica-se já, com a tarifa do pacote. Pese de novo e fotografe o visor da balança.",
+    confirmLabel: paid ? "Pedir correcção" : "Corrigir peso",
+    fields: [
+      { name: "weightKg", label: "Novo peso (kg)", required: true, inputMode: "decimal", maxLength: 14, hint: "Ex.: 1,250 — no máximo 3 casas decimais." },
+      { name: "photo", label: "Fotografia da nova pesagem", kind: "file", required: true, accept: SCALE_PHOTO_ACCEPT, hint: "JPG, PNG ou WebP, até 10 MB." },
+      { name: "reason", label: "Motivo", kind: "textarea", required: true, hint: `Mínimo ${WEIGHT_REASON_MIN} caracteres.` },
+    ],
+    submit: async (values, files) => {
+      const weightKg = parseWeightKgInput(values.weightKg ?? "");
+      if (!weightKg) throw new Error(WEIGHT_INPUT_ERROR);
+      const photo = files.photo ?? null;
+      const photoError = scalePhotoError(photo);
+      if (photoError || !photo) throw new Error(photoError ? photoError.replace("balança", "nova pesagem") : "Anexe a fotografia da nova pesagem.");
+      const reason = requiredReason(values.reason, `Indique o motivo da correcção (mínimo ${WEIGHT_REASON_MIN} caracteres).`);
+      if (reason.error) throw new Error(reason.error);
+      const form = new FormData();
+      form.append("weightKg", weightKg);
+      form.append("reason", reason.value);
+      form.append("photo", photo);
+      try {
+        onDone(await billingWrite<WeightCorrectionResult>(weightCorrectionPath(pkg.id), "POST", form));
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível corrigir o peso."));
+      }
+    },
+  };
+}
+
+function voidPackageRequest(pkg: WeightPackageView, onDone: () => void): ActionRequest {
+  return {
+    title: `Anular o pacote #${pkg.packageNo}`,
+    message: "Use só para um pacote registado por engano (ex.: em duplicado). O registo fica no histórico e deixa de contar.",
+    confirmLabel: "Anular pacote",
+    danger: true,
+    fields: [{ name: "reason", label: "Motivo", kind: "textarea", required: true, hint: `Mínimo ${WEIGHT_REASON_MIN} caracteres.` }],
+    submit: async (values) => {
+      const reason = requiredReason(values.reason, `Indique o motivo da anulação (mínimo ${WEIGHT_REASON_MIN} caracteres).`);
+      if (reason.error) throw new Error(reason.error);
+      try {
+        await billingWrite(weightVoidPackagePath(pkg.id), "POST", { reason: reason.value });
+        onDone();
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível anular o pacote."));
+      }
+    },
+  };
+}
+
+function declareAllRequest(view: OrderView, onDone: () => void): ActionRequest {
+  const count = activePackages(view).length;
+  return {
+    title: "Declarar que chegaram todos os pacotes",
+    message: `Confirma que não falta nenhum pacote (${count} registado${count === 1 ? "" : "s"})? A recepção fica encerrada e, se houver taxa mínima, o acerto passa a poder ser cobrado.`,
+    confirmLabel: "Declarar todos recebidos",
+    submit: async () => {
+      try {
+        await billingWrite(weightReceptionPath(view.orderId, "complete"), "POST", {});
+        onDone();
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível encerrar a recepção."));
+      }
+    },
+  };
+}
+
+function reopenReceptionRequest(view: OrderView, onDone: () => void): ActionRequest {
+  return {
+    title: "Reabrir a recepção",
+    message: "Use quando chegar mais um pacote depois de a recepção ter sido encerrada. A declaração anterior fica no histórico.",
+    confirmLabel: "Reabrir recepção",
+    fields: [{ name: "reason", label: "Motivo", kind: "textarea", required: true, hint: `Mínimo ${WEIGHT_REASON_MIN} caracteres.` }],
+    submit: async (values) => {
+      const reason = requiredReason(values.reason, `Justifique a reabertura (mínimo ${WEIGHT_REASON_MIN} caracteres).`);
+      if (reason.error) throw new Error(reason.error);
+      try {
+        await billingWrite(weightReceptionPath(view.orderId, "reopen"), "POST", { reason: reason.value });
+        onDone();
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível reabrir a recepção."));
+      }
+    },
+  };
+}
+
+/**
+ * Taxa mínima (Finanças). Na intervenção excepcional do SUPER_ADMIN o motivo é obrigatório (decisão de 2026-12-17);
+ * para as Finanças é opcional e fica na auditoria. remove = retirar a taxa mínima (os dois valores vazios).
+ */
+function minimumRequest(view: OrderView, exceptional: boolean, remove: boolean, onDone: () => void): ActionRequest {
+  const reasonField = {
+    name: "reason",
+    label: exceptional ? "Motivo da intervenção" : "Motivo",
+    kind: "textarea" as const,
+    required: exceptional,
+    hint: exceptional
+      ? `Obrigatório: é uma operação das Finanças (mínimo ${WEIGHT_REASON_MIN} caracteres). Fica na auditoria.`
+      : "Opcional. Fica na auditoria.",
+  };
+  const current = view.minimum;
+  return {
+    title: remove ? "Retirar a taxa mínima" : "Definir a taxa mínima",
+    message: remove
+      ? "A encomenda deixa de ter taxa mínima. Só é possível enquanto o acerto não tiver sido cobrado."
+      : "Valor mínimo a cobrar pela encomenda e peso total até ao qual se aplica. Só se altera enquanto o acerto não tiver sido cobrado.",
+    confirmLabel: remove ? "Retirar taxa mínima" : "Guardar taxa mínima",
+    danger: remove,
+    fields: remove
+      ? [reasonField]
+      : [
+          {
+            name: "minimumAmountMzn",
+            label: "Valor mínimo (MZN)",
+            required: true,
+            inputMode: "decimal",
+            maxLength: 18,
+            initial: current?.minimumAmountMzn != null ? String(current.minimumAmountMzn) : "",
+            hint: "Ex.: 1000,00",
+          },
+          {
+            name: "referenceWeightKg",
+            label: "Peso de referência (kg)",
+            required: true,
+            inputMode: "decimal",
+            maxLength: 14,
+            initial: current?.referenceWeightKg != null ? String(current.referenceWeightKg) : "",
+            hint: "Peso total até ao qual se cobra o mínimo. Ex.: 2,000",
+          },
+          reasonField,
+        ],
+    submit: async (values) => {
+      const body: Record<string, unknown> = {};
+      if (!remove) {
+        const amount = parseMoneyInput(values.minimumAmountMzn ?? "");
+        if (!amount) throw new Error(MONEY_INPUT_ERROR);
+        const reference = parseWeightKgInput(values.referenceWeightKg ?? "");
+        if (!reference) throw new Error(WEIGHT_INPUT_ERROR);
+        body.minimumAmountMzn = amount;
+        body.referenceWeightKg = reference;
+      }
+      const reason = String(values.reason ?? "").trim();
+      if (exceptional && reason.length < WEIGHT_REASON_MIN) {
+        throw new Error(`Indique o motivo da intervenção (mínimo ${WEIGHT_REASON_MIN} caracteres).`);
+      }
+      if (reason) body.reason = reason;
+      try {
+        await billingWrite(weightMinimumPath(view.orderId), "POST", body);
+        onDone();
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível guardar a taxa mínima."));
+      }
+    },
+  };
+}
+
+/** Acções da página (abrem o diálogo; o resultado aparece numa mensagem e a vista volta a ser consultada). */
+type Actions = {
+  receive: () => void;
+  correct: (pkg: WeightPackageView) => void;
+  voidPackage: (pkg: WeightPackageView) => void;
+  declareAll: () => void;
+  reopen: () => void;
+  minimum: (remove: boolean) => void;
+};
+
 /** Detalhe da cobrança por peso de uma encomenda. Cada secção só aparece se o backend a enviou. */
 export function WeightOrderView({ orderId }: { orderId: string }) {
   const { profile } = useAdminAuth();
@@ -103,9 +292,34 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
   const [dialog, setDialog] = useState<ActionRequest | null>(null);
   const [notice, setNotice] = useState("");
 
-  function openReceive(view: OrderView) {
+  function open(request: ActionRequest) {
     setNotice("");
-    setDialog(receivePackageRequest(view.orderId, (result) => setNotice(`Pacote #${result.packageNo} registado.`)));
+    setDialog(request);
+  }
+
+  function actionsFor(view: OrderView): Actions {
+    return {
+      receive: () => open(receivePackageRequest(view.orderId, (result) => setNotice(`Pacote #${result.packageNo} registado.`))),
+      correct: (pkg) =>
+        open(
+          correctWeightRequest(pkg, (result) =>
+            setNotice(
+              result.applied
+                ? `Peso do pacote #${pkg.packageNo} corrigido.`
+                : `Correcção do pacote #${pkg.packageNo} enviada às Finanças para aprovação.`,
+            ),
+          ),
+        ),
+      voidPackage: (pkg) => open(voidPackageRequest(pkg, () => setNotice(`Pacote #${pkg.packageNo} anulado.`))),
+      declareAll: () => open(declareAllRequest(view, () => setNotice("Recepção encerrada: chegaram todos os pacotes."))),
+      reopen: () => open(reopenReceptionRequest(view, () => setNotice("Recepção reaberta."))),
+      minimum: (remove) =>
+        open(
+          minimumRequest(view, Boolean(allowedOperation(view, "SET_MINIMUM")?.exceptional), remove, () =>
+            setNotice(remove ? "Taxa mínima retirada." : "Taxa mínima guardada."),
+          ),
+        ),
+    };
   }
 
   return (
@@ -117,7 +331,7 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
             Cobrança por peso {data?.orderCode ? `· ${data.orderCode}` : `· encomenda ${orderId}`}
           </h1>
           <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
-            Consulta e recepção de pacotes. As outras operações chegam nas próximas fases.
+            Pacotes, recepção e taxa mínima. Cobranças, pagamentos e dispensas chegam nas próximas fases.
           </p>
         </div>
       </header>
@@ -125,7 +339,7 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
       {notice ? <AdminBanner message={notice} tone="success" /> : null}
       {loading && !data ? <WeightLoading message="A obter a cobrança por peso desta encomenda." /> : null}
       {error && !data ? <WeightLoadError error={error} onRetry={reload} deniedMessage={DENIED} /> : null}
-      {data ? <Body view={data} onReceive={() => openReceive(data)} /> : null}
+      {data ? <Body view={data} actions={actionsFor(data)} /> : null}
       <ActionDialog
         request={dialog}
         onClose={() => setDialog(null)}
@@ -143,7 +357,7 @@ function canReceivePackage(view: OrderView) {
   return view.allPackagesReceivedAt === null && (view.allowedOperations ?? []).some((op) => op.operation === "RECEIVE_PACKAGE");
 }
 
-function Body({ view, onReceive }: { view: OrderView; onReceive: () => void }) {
+function Body({ view, actions }: { view: OrderView; actions: Actions }) {
   return (
     <>
       <Section title="Resumo">
@@ -163,8 +377,8 @@ function Body({ view, onReceive }: { view: OrderView; onReceive: () => void }) {
 
       <OperationsSection view={view} />
       {view.delivery ? <DeliverySection view={view} /> : null}
-      {view.packages ? <PackagesSection view={view} onReceive={onReceive} /> : null}
-      {view.minimum ? <MinimumSection view={view} /> : null}
+      {view.packages ? <PackagesSection view={view} actions={actions} /> : null}
+      {view.minimum ? <MinimumSection view={view} actions={actions} /> : null}
       {view.charges ? <ChargesSection view={view} /> : null}
       {view.payments ? <PaymentsSection view={view} /> : null}
       {view.pickups ? <PickupsSection view={view} /> : null}
@@ -198,8 +412,9 @@ function OperationsSection({ view }: { view: OrderView }) {
             ))}
           </ul>
           <p className="mt-3 text-xs text-[var(--color-text-secondary)]">
-            A recepção de pacotes faz-se na secção «Pacotes»; os botões das outras operações ficam disponíveis nas próximas
-            fases. Uma intervenção excepcional do SUPER_ADMIN fica registada na auditoria.
+            A recepção, a correcção e a anulação de pacotes fazem-se na secção «Pacotes»; a taxa mínima na sua secção. Os
+            botões das outras operações ficam disponíveis nas próximas fases. Uma intervenção excepcional do SUPER_ADMIN
+            exige motivo e fica registada na auditoria.
           </p>
         </>
       )}
@@ -222,18 +437,34 @@ function DeliverySection({ view }: { view: OrderView }) {
   );
 }
 
-function PackagesSection({ view, onReceive }: { view: OrderView; onReceive: () => void }) {
+function PackagesSection({ view, actions }: { view: OrderView; actions: Actions }) {
   const list = view.packages!;
   const canReceive = canReceivePackage(view);
+  const reception = receptionActions(view);
+  const headerActions = canReceive || reception.complete || reception.reopen;
   return (
     <Section
       title="Pacotes"
       description="Pacotes já recebidos e pesados no armazém."
       action={
-        canReceive ? (
-          <button type="button" className={`${primaryButton} min-h-11 px-4 text-sm`} onClick={onReceive}>
-            Registar próximo pacote
-          </button>
+        headerActions ? (
+          <div className="flex flex-wrap gap-2">
+            {canReceive ? (
+              <button type="button" className={`${primaryButton} min-h-11 px-4 text-sm`} onClick={actions.receive}>
+                Registar próximo pacote
+              </button>
+            ) : null}
+            {reception.complete ? (
+              <button type="button" className={`${smallButton} min-h-11 px-4 text-sm`} onClick={actions.declareAll}>
+                Chegaram todos os pacotes
+              </button>
+            ) : null}
+            {reception.reopen ? (
+              <button type="button" className={`${smallButton} min-h-11 px-4 text-sm`} onClick={actions.reopen}>
+                Reabrir recepção
+              </button>
+            ) : null}
+          </div>
         ) : null
       }
     >
@@ -277,6 +508,7 @@ function PackagesSection({ view, onReceive }: { view: OrderView; onReceive: () =
                   ))}
                 </div>
               ) : null}
+              <PackageButtons view={view} pkg={pkg} actions={actions} />
             </article>
           ))}
         </div>
@@ -285,15 +517,65 @@ function PackagesSection({ view, onReceive }: { view: OrderView; onReceive: () =
   );
 }
 
-function MinimumSection({ view }: { view: OrderView }) {
-  const minimum = view.minimum!;
+/** Corrigir e anular, só quando o cargo pode e o estado do pacote o permite (o backend volta a verificar). */
+function PackageButtons({ view, pkg, actions }: { view: OrderView; pkg: WeightPackageView; actions: Actions }) {
+  const allowed = packageActions(view, pkg);
+  if (!allowed.correct && !allowed.void) return null;
   return (
-    <Section title="Taxa mínima">
-      <div className="grid gap-4 sm:grid-cols-3">
-        <Fact label="Valor mínimo">{money(minimum.minimumAmountMzn)}</Fact>
-        <Fact label="Peso de referência">{formatKg(minimum.referenceWeightKg)}</Fact>
-        <Fact label="Acerto em falta">{money(minimum.topUpDueMzn)}</Fact>
-      </div>
+    <div className="mt-3 flex flex-wrap gap-2 border-t border-[var(--color-border)] pt-3">
+      {allowed.correct ? (
+        <button type="button" className={`${smallButton} min-h-11 px-4`} onClick={() => actions.correct(pkg)}>
+          Corrigir peso
+        </button>
+      ) : null}
+      {allowed.void ? (
+        <button
+          type="button"
+          className={`${smallButton} min-h-11 px-4 text-[var(--color-danger)]`}
+          onClick={() => actions.voidPackage(pkg)}
+        >
+          Anular pacote
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function MinimumSection({ view, actions }: { view: OrderView; actions: Actions }) {
+  const minimum = view.minimum!;
+  const operation = allowedOperation(view, "SET_MINIMUM");
+  const isSet = minimum.minimumAmountMzn !== null && minimum.minimumAmountMzn !== undefined;
+  return (
+    <Section
+      title="Taxa mínima"
+      description={isSet ? undefined : "Esta encomenda não tem taxa mínima."}
+      action={
+        operation ? (
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={`${primaryButton} min-h-11 px-4 text-sm`} onClick={() => actions.minimum(false)}>
+              {isSet ? "Alterar taxa mínima" : "Definir taxa mínima"}
+            </button>
+            {isSet ? (
+              <button type="button" className={`${smallButton} min-h-11 px-4 text-sm`} onClick={() => actions.minimum(true)}>
+                Retirar
+              </button>
+            ) : null}
+          </div>
+        ) : null
+      }
+    >
+      {isSet ? (
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Fact label="Valor mínimo">{money(minimum.minimumAmountMzn)}</Fact>
+          <Fact label="Peso de referência">{formatKg(minimum.referenceWeightKg)}</Fact>
+          <Fact label="Acerto em falta">{money(minimum.topUpDueMzn)}</Fact>
+        </div>
+      ) : null}
+      {operation?.exceptional ? (
+        <p className="mt-3 text-xs text-[var(--color-text-secondary)]">
+          A taxa mínima é uma operação das Finanças: como SUPER_ADMIN, terá de indicar o motivo da intervenção.
+        </p>
+      ) : null}
     </Section>
   );
 }

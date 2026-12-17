@@ -5,6 +5,19 @@ import { test } from "node:test";
 import { resolveBillingBackendPath } from "../lib/admin/billing-proxy.ts";
 import { ROLE_ACCESS, ROUTE_ACCESS_RULES, getModuleForPath, hasModuleAccess } from "../lib/admin/roles.ts";
 import {
+  WEIGHT_REASON_MIN,
+  allowedOperation,
+  localDateTimeToIso,
+  packageActions,
+  parseMoneyInput,
+  receptionActions,
+  requiredReason,
+  weightCorrectionPath,
+  weightDefineRatePath,
+  weightMinimumPath,
+  weightReceptionPath,
+  weightVoidPackagePath,
+  weightWriteErrorMessage,
   formatKg,
   isWeightId,
   operationLabel,
@@ -40,18 +53,34 @@ test("proxy da cobranca por peso: so os cinco GET da fase 0", () => {
   for (const [path, backend] of allowed) {
     assert.equal(resolveWeightBackendPath("GET", seg(path)), backend, path);
     assert.equal(resolveWeightBackendPath("get", seg(path)), backend, `get minusculo ${path}`);
-    for (const method of ["POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]) {
+    for (const method of ["PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]) {
       assert.equal(resolveWeightBackendPath(method, seg(path)), null, `${method} ${path}`);
     }
   }
+  // Fase 3.1: "rates" tambem aceita POST (nova tarifa); os outros GET nunca aceitam escrita.
+  for (const [path] of allowed.filter(([path]) => path !== "rates")) {
+    assert.equal(resolveWeightBackendPath("POST", seg(path)), null, `POST ${path}`);
+  }
 });
 
-test("proxy da cobranca por peso: a unica escrita e POST orders/:id/packages (fase 2)", () => {
-  assert.equal(resolveWeightBackendPath("POST", seg("orders/42/packages")), "/admin/weight/orders/42/packages");
-  assert.equal(resolveWeightBackendPath("post", seg("orders/42/packages")), "/admin/weight/orders/42/packages");
-  for (const method of ["GET", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "CONSTRUCTOR", "__proto__"]) {
-    assert.equal(resolveWeightBackendPath(method, seg("orders/42/packages")), null, method);
+test("proxy da cobranca por peso: so as escritas aprovadas (fase 2, 3.1 e 3.2)", () => {
+  const writes = [
+    "orders/42/packages",
+    "rates",
+    "orders/42/minimum",
+    "packages/7/corrections",
+    "packages/7/void",
+    "orders/42/reception/complete",
+    "orders/42/reception/reopen",
+  ];
+  for (const path of writes) {
+    assert.equal(resolveWeightBackendPath("POST", seg(path)), `/admin/weight/${path}`, path);
+    assert.equal(resolveWeightBackendPath("post", seg(path)), `/admin/weight/${path}`, `post ${path}`);
+    for (const method of ["PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "CONSTRUCTOR", "__proto__"]) {
+      assert.equal(resolveWeightBackendPath(method, seg(path)), null, `${method} ${path}`);
+    }
   }
+  assert.equal(resolveWeightBackendPath("GET", seg("orders/42/packages")), null);
   const refusedPost = [
     "orders/42",
     "orders/abc/packages",
@@ -59,11 +88,17 @@ test("proxy da cobranca por peso: a unica escrita e POST orders/:id/packages (fa
     "orders/42/packages/7",
     "orders/42/packages/7/void",
     "orders/42/packages/7/correct",
+    "packages/7/correct",
+    "packages/abc/void",
+    "packages/7/corrections/1",
     "orders/42/all-received",
     "orders/42/reopen",
+    "orders/42/reception",
+    "orders/42/reception/close",
     "orders/42/pickups",
     "orders/42/charges",
-    "rates",
+    "orders/42/waivers",
+    "rates/1",
     "packages/7",
     "Orders/42/packages",
     "orders/42/Packages",
@@ -284,15 +319,25 @@ test("formatacao: kg com 3 casas, diferenca com sinal, tarifa em vigor/agendada/
 
 // ───────────────────────────── só leitura ─────────────────────────────
 
-test("modulo de peso: a unica escrita e a recepcao de pacote, so na vista da encomenda", () => {
-  for (const file of ["weight-common.tsx", "weight-rates-view.tsx", "weight-overview-view.tsx", "weight-invalid-order.tsx"]) {
+test("modulo de peso: so as escritas aprovadas, sempre por billingWrite (chave de idempotencia estavel)", () => {
+  for (const file of ["weight-common.tsx", "weight-overview-view.tsx", "weight-invalid-order.tsx"]) {
     const source = read(`components/admin/weight/${file}`);
     assert.doesNotMatch(source, /billingWrite|method:\s*"(POST|PUT|PATCH|DELETE)"|Idempotency-Key/, file);
   }
+  const rates = read("components/admin/weight/weight-rates-view.tsx");
+  assert.doesNotMatch(rates, /method:\s*"(POST|PUT|PATCH|DELETE)"|Idempotency-Key|adminApiFetch/);
+  assert.deepEqual(rates.match(/billingWrite(<[^>]*>)?\([^,]+/g), ["billingWrite<WeightRateDefined>(weightDefineRatePath()"]);
   const view = read("components/admin/weight/weight-order-view.tsx");
   assert.doesNotMatch(view, /method:\s*"(POST|PUT|PATCH|DELETE)"|Idempotency-Key|adminApiFetch/);
-  const writes = view.match(/billingWrite(<[^>]*>)?\(/g) ?? [];
-  assert.equal(writes.length, 1, "uma unica chamada de escrita");
+  const writes = (view.match(/billingWrite(<[^>]*>)?\([^,]+/g) ?? []).sort();
+  assert.deepEqual(writes, [
+    "billingWrite(weightMinimumPath(view.orderId)",
+    "billingWrite(weightReceptionPath(view.orderId",
+    "billingWrite(weightReceptionPath(view.orderId",
+    "billingWrite(weightVoidPackagePath(pkg.id)",
+    "billingWrite<WeightCorrectionResult>(weightCorrectionPath(pkg.id)",
+    "billingWrite<WeightPackageReceived>(weightReceivePackagePath(orderId)",
+  ]);
   assert.match(view, /billingWrite<WeightPackageReceived>\(weightReceivePackagePath\(orderId\), "POST", form\)/);
   // O codigo de levantamento e do cliente: o painel nunca o mostra.
   assert.doesNotMatch(read("components/admin/weight/weight-order-view.tsx"), /pickupCode/);
@@ -406,4 +451,108 @@ test("recepcao: botao so com RECEIVE_PACKAGE e recepcao aberta; recebido por e d
   assert.doesNotMatch(view, /name: "(receivedAt|date|time|notes)"/);
   // A vista é recarregada depois de registar.
   assert.match(view, /onDone=\{\(\) => \{\s*setDialog\(null\);\s*reload\(\);/);
+});
+
+// ───────────────────────────── fases 3.1 e 3.2: tarifa, mínimo e operação dos pacotes ─────────────────────────────
+
+test("fase 3.1/3.2: caminhos das escritas, so com ids validos", () => {
+  assert.equal(weightDefineRatePath(), "/api/admin/weight/rates");
+  assert.equal(weightMinimumPath(42), "/api/admin/weight/orders/42/minimum");
+  assert.equal(weightCorrectionPath("7"), "/api/admin/weight/packages/7/corrections");
+  assert.equal(weightVoidPackagePath(7), "/api/admin/weight/packages/7/void");
+  assert.equal(weightReceptionPath(42, "complete"), "/api/admin/weight/orders/42/reception/complete");
+  assert.equal(weightReceptionPath(42, "reopen"), "/api/admin/weight/orders/42/reception/reopen");
+  for (const bad of ["abc", "../1", "-1", 0, 1.5, ""]) {
+    assert.throws(() => weightMinimumPath(bad), /invalido/, String(bad));
+    assert.throws(() => weightCorrectionPath(bad), /invalido/, String(bad));
+    assert.throws(() => weightVoidPackagePath(bad), /invalido/, String(bad));
+  }
+  // Os caminhos do BFF batem com a lista fechada do proxy.
+  for (const path of [weightMinimumPath(1), weightCorrectionPath(1), weightVoidPackagePath(1), weightReceptionPath(1, "complete"),
+    weightReceptionPath(1, "reopen"), weightDefineRatePath()]) {
+    assert.ok(resolveWeightBackendPath("POST", seg(path.replace("/api/admin/weight/", ""))), path);
+  }
+});
+
+test("fase 3.1: valor em MZN exacto, sem arredondar", () => {
+  assert.equal(parseMoneyInput("850"), "850");
+  assert.equal(parseMoneyInput("850,5"), "850.5");
+  assert.equal(parseMoneyInput("1 250,50"), "1250.50");
+  assert.equal(parseMoneyInput(" 0,01 "), "0.01");
+  assert.equal(parseMoneyInput("007,10"), "7.10");
+  for (const bad of ["", "0", "0,00", "-5", "850,505", "1e3", "abc", "8.5.0", "1234567890123"]) {
+    assert.equal(parseMoneyInput(bad), null, bad);
+  }
+});
+
+test("fase 3.1: data local do navegador segue em ISO com fuso; vazia = agora", () => {
+  assert.equal(localDateTimeToIso(""), null);
+  assert.equal(localDateTimeToIso(null), null);
+  assert.equal(localDateTimeToIso("2026-12-18T08:00"), new Date("2026-12-18T08:00").toISOString());
+  assert.match(localDateTimeToIso("2026-12-18T08:00:30"), /Z$/);
+  for (const bad of ["amanha", "2026-12-18", "18/12/2026 08:00", "2026-13-40T99:99"]) {
+    assert.equal(localDateTimeToIso(bad), undefined, bad);
+  }
+});
+
+test("fase 3.2: motivo com minimo de caracteres", () => {
+  assert.equal(WEIGHT_REASON_MIN, 10);
+  assert.deepEqual(requiredReason("  Registado em duplicado ", "erro"), { value: "Registado em duplicado", error: null });
+  assert.equal(requiredReason("curto", "erro").error, "erro");
+  assert.equal(requiredReason("          ", "erro").error, "erro");
+  assert.equal(requiredReason(undefined, "erro").error, "erro");
+});
+
+const OPS = (...names) => ({ allowedOperations: names.map((operation) => ({ operation, label: operation, exceptional: false })) });
+const PKG = (extra) => ({ id: 1, packageNo: 1, physicalStatus: "RECEIVED", billingStatus: "UNBILLED", pickupStatus: "AWAITING_PICKUP", correctionPending: false, ...extra });
+
+test("fase 3.2: botoes por pacote so com a operacao e no estado certo", () => {
+  const both = OPS("CORRECT_WEIGHT", "VOID_PACKAGE");
+  assert.deepEqual(packageActions(both, PKG()), { correct: true, void: true });
+  assert.deepEqual(packageActions(OPS(), PKG()), { correct: false, void: false });
+  assert.deepEqual(packageActions(both, PKG({ physicalStatus: "VOIDED" })), { correct: false, void: false });
+  assert.deepEqual(packageActions(both, PKG({ billingStatus: "IN_CHARGE" })), { correct: false, void: false });
+  // Pago: corrige (vai às Finanças) mas não anula.
+  assert.deepEqual(packageActions(both, PKG({ billingStatus: "PAID" })), { correct: true, void: false });
+  assert.deepEqual(packageActions(both, PKG({ billingStatus: "PAID", correctionPending: true })), { correct: false, void: false });
+  assert.deepEqual(packageActions(both, PKG({ pickupStatus: "PICKED_UP" })), { correct: true, void: false });
+});
+
+test("fase 3.2: declarar todos (recepcao aberta com pacotes) e reabrir (recepcao encerrada)", () => {
+  const ops = OPS("DECLARE_ALL_RECEIVED", "REOPEN_RECEPTION");
+  assert.deepEqual(receptionActions({ ...ops, allPackagesReceivedAt: null, packages: [PKG()] }), { complete: true, reopen: false });
+  assert.deepEqual(receptionActions({ ...ops, allPackagesReceivedAt: null, packages: [PKG({ physicalStatus: "VOIDED" })] }), { complete: false, reopen: false });
+  assert.deepEqual(receptionActions({ ...ops, allPackagesReceivedAt: "2026-12-17T10:00:00", packages: [PKG()] }), { complete: false, reopen: true });
+  assert.deepEqual(receptionActions({ ...OPS(), allPackagesReceivedAt: "2026-12-17T10:00:00", packages: [PKG()] }), { complete: false, reopen: false });
+  assert.equal(allowedOperation(ops, "REOPEN_RECEPTION").operation, "REOPEN_RECEPTION");
+  assert.equal(allowedOperation(ops, "SET_MINIMUM"), null);
+});
+
+test("fase 3.1/3.2: mensagem de erro das escritas", () => {
+  assert.equal(weightWriteErrorMessage(new Error("O acerto da taxa minima ja foi cobrado."), "x"), "O acerto da taxa minima ja foi cobrado.");
+  assert.match(weightWriteErrorMessage(Object.assign(new Error("a decorrer"), { code: "IDEMPOTENCY_IN_PROGRESS" }), "x"), /ainda está a ser processado/);
+  assert.equal(weightWriteErrorMessage(null, "Não foi possível."), "Não foi possível.");
+});
+
+test("fase 3.1/3.2: decisoes de 2026-12-17 no painel (motivo do SUPER_ADMIN, fotografia obrigatoria)", () => {
+  const view = read("components/admin/weight/weight-order-view.tsx");
+  // Correcção: fotografia da nova pesagem obrigatória, validada antes de enviar.
+  assert.match(view, /name: "photo", label: "Fotografia da nova pesagem", kind: "file", required: true/);
+  assert.match(view, /const photoError = scalePhotoError\(photo\);/);
+  // Mínimo: motivo obrigatório só na intervenção excepcional (vem de allowedOperations do backend).
+  assert.match(view, /minimumRequest\(view, Boolean\(allowedOperation\(view, "SET_MINIMUM"\)\?\.exceptional\)/);
+  assert.match(view, /required: exceptional,/);
+  assert.match(view, /if \(exceptional && reason\.length < WEIGHT_REASON_MIN\)/);
+  const rates = read("components/admin/weight/weight-rates-view.tsx");
+  assert.match(rates, /defineRateRequest\(rates\.defineIsExceptional/);
+  assert.match(rates, /if \(exceptional && note\.length < WEIGHT_REASON_MIN\)/);
+  assert.match(rates, /rates\.canDefine \? \(/);
+  // Nenhum valor monetário passa por Number (arredondamentos): seguem como texto.
+  assert.doesNotMatch(view + rates, /Number\(values\./);
+});
+
+test("fase 3.1: campo de data e hora no dialogo partilhado", () => {
+  const ui = read("components/admin/billing/ui.tsx");
+  assert.match(ui, /"checkbox" \| "datetime"/);
+  assert.match(ui, /type="datetime-local"/);
 });

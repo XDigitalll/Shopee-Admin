@@ -112,10 +112,6 @@ export function WeightLoading({ message }: { message: string }) {
 
 type FileTarget = Parameters<typeof weightFilePath>[0];
 
-/**
- * Abre um ficheiro privado (fotografia ou comprovativo) por ligação temporária do backend. A ligação é pedida no
- * momento do clique, nunca guardada, e cada abertura fica registada no backend.
- */
 type OpenedFile = { url: string; type: string };
 
 /**
