@@ -14,6 +14,7 @@ import {
   splitSelection,
   isDeliveryFeeItem,
   isWeightChargeItem,
+  handoverHasWeightCash,
   cashKindLabel,
   transferChannelLabel,
 } from "../lib/admin/courier-cash.ts";
@@ -206,5 +207,23 @@ describe("delivery tabs on mobile", () => {
     const nav = moduleSource.slice(moduleSource.indexOf('aria-label="Seccoes de entregas"'), moduleSource.indexOf("</nav>"));
     assert.match(nav, /className="flex flex-wrap gap-2"/);
     assert.doesNotMatch(nav, /overflow-x-auto/);
+  });
+});
+
+describe("Fase 3.0 — transferencias com dinheiro da cobranca por peso", () => {
+  const item = (kind) => ({ kind, paymentId: null, receiptId: 1 });
+
+  it("detects weight cash in a handover", () => {
+    assert.equal(handoverHasWeightCash({ payments: [item("COD"), item("WEIGHT_CHARGE")] }), true);
+    assert.equal(handoverHasWeightCash({ payments: [item("COD"), item("DELIVERY_FEE")] }), false);
+    assert.equal(handoverHasWeightCash({ payments: [] }), false);
+  });
+
+  it("the view hides confirmation when the weight rules refuse it and asks SUPER_ADMIN for a reason", () => {
+    assert.match(view, /handoverHasWeightCash\(handover\)/);
+    assert.match(view, /weightReconcileMode\(roles, actorEmail, \[handover\.holderEmail, handover\.submittedBy\]\)/);
+    assert.match(view, /so outra pessoa das Financas pode confirmar/);
+    assert.match(view, /Motivo da intervencao/);
+    assert.match(view, /action === "reject" \|\| intervention \? \{ reason \} : \{\}/);
   });
 });

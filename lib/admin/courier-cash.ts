@@ -105,6 +105,14 @@ export function isWeightChargeItem(item: CourierCashPayment) {
   return item.kind === "WEIGHT_CHARGE";
 }
 
+/**
+ * Fase 3.0: uma transferencia com dinheiro da cobranca por peso segue INTEIRA as regras do peso (so Financas; o
+ * SUPER_ADMIN com motivo; nunca o detentor do dinheiro). Usado so para esconder o botao e pedir o motivo.
+ */
+export function handoverHasWeightCash(handover: Pick<CourierCashHandover, "payments">) {
+  return (handover.payments ?? []).some(isWeightChargeItem);
+}
+
 /** Rotulo do tipo de valor (null para COD ou tipo desconhecido: nada e assumido). */
 export function cashKindLabel(item: CourierCashPayment) {
   if (isDeliveryFeeItem(item)) return "Taxa de entrega (encomenda ja paga)";

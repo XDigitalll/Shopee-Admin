@@ -5,13 +5,13 @@ import { useCallback, useEffect, useState } from "react";
 
 import { StatusPill, smallButton } from "@/components/admin/billing/ui";
 import { ActionError, AdminSectionSkeleton, AdminStateCard } from "@/components/admin/feedback-state";
-import { ApiError, adminApiFetch, getApiErrorMessage } from "@/lib/admin/api-client";
+import { ApiError, adminApiFetch, adminFetchFile, getApiErrorMessage } from "@/lib/admin/api-client";
 import {
   weightFilePath,
   weightStatus,
-  type WeightEvidenceLink,
   type WeightStatusGroup,
 } from "@/lib/admin/weight-billing";
+import { weightFileType } from "@/lib/admin/weight-proxy";
 
 /**
  * Ligação "← Cobrança por peso". Área de toque de 44 px (confortável no telemóvel); as margens negativas mantêm o
@@ -116,21 +116,34 @@ type FileTarget = Parameters<typeof weightFilePath>[0];
  * Abre um ficheiro privado (fotografia ou comprovativo) por ligação temporária do backend. A ligação é pedida no
  * momento do clique, nunca guardada, e cada abertura fica registada no backend.
  */
+type OpenedFile = { url: string; type: string };
+
+/**
+ * Abre um ficheiro privado dentro do painel (Fase 3.0). O backend envia os bytes através do BFF; o painel mostra-os a
+ * partir de um endereço local (blob:) que só existe nesta página e é libertado ao fechar. Nunca há ligação para o
+ * armazenamento, nem cache: cada abertura é autorizada e registada no backend.
+ */
 export function WeightFileButton({ target, label }: { target: FileTarget; label: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [opened, setOpened] = useState<OpenedFile | null>(null);
+
+  useEffect(() => () => {
+    if (opened) URL.revokeObjectURL(opened.url);
+  }, [opened]);
 
   async function open() {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
-      const link = await adminApiFetch<WeightEvidenceLink>(weightFilePath(target));
-      if (link?.url) {
-        window.open(link.url, "_blank", "noopener,noreferrer");
-      } else {
-        setError("O ficheiro não está disponível.");
+      const file = await adminFetchFile(weightFilePath(target));
+      const type = weightFileType(file.contentType);
+      if (!type || file.blob.size === 0) {
+        setError("O ficheiro não pode ser mostrado.");
+        return;
       }
+      setOpened({ url: URL.createObjectURL(new Blob([file.blob], { type })), type });
     } catch (failure) {
       setError(isAccessDenied(failure) ? "Sem permissão para abrir este ficheiro." : getApiErrorMessage(failure));
     } finally {
@@ -140,11 +153,52 @@ export function WeightFileButton({ target, label }: { target: FileTarget; label:
 
   return (
     <span className="inline-flex flex-col gap-1">
-      <button type="button" className={smallButton} disabled={busy} onClick={open} title="Abre uma ligação temporária (5 min)">
+      <button type="button" className={smallButton} disabled={busy} onClick={open}>
         {busy ? "A abrir…" : label}
       </button>
       {error ? <ActionError message={error} /> : null}
+      {opened ? <WeightFileViewer file={opened} title={label} onClose={() => setOpened(null)} /> : null}
     </span>
+  );
+}
+
+function WeightFileViewer({ file, title, onClose }: { file: OpenedFile; title: string; onClose: () => void }) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-[rgba(15,23,42,0.72)] px-3 py-4 sm:px-6 sm:py-6"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        className="flex max-h-full w-full max-w-4xl flex-col overflow-hidden rounded-[22px] border border-[var(--color-border)] bg-[var(--color-background-secondary)] shadow-[0_24px_80px_rgba(15,23,42,0.32)]"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--color-border)] px-4 py-3">
+          <h2 className="truncate text-sm font-semibold text-[var(--color-text-primary)]">{title}</h2>
+          <button type="button" className={smallButton} onClick={onClose} autoFocus>
+            Fechar
+          </button>
+        </div>
+        <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-[var(--color-background-tertiary)] p-2">
+          {file.type === "application/pdf" ? (
+            <iframe src={file.url} title={title} className="h-[75vh] w-full rounded-xl bg-white" />
+          ) : (
+            // eslint-disable-next-line @next/next/no-img-element -- ficheiro privado local (blob:), não otimizável
+            <img src={file.url} alt={title} className="max-h-[75vh] w-auto max-w-full rounded-xl object-contain" />
+          )}
+        </div>
+      </div>
+    </div>
   );
 }
 

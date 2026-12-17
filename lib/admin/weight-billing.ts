@@ -3,7 +3,7 @@
 // Fonte dos tipos (backend, ramo feat/cobranca-por-peso, fase 0):
 //   WeightBillingQueryService.WeightOrderView e registos internos (PackageView, ChargeView, ...),
 //   WeightBillingQueryService.RatesView / RateView, WeightBillingAccess.AllowedOperation,
-//   WeightSettlementService.Position e FinanceEvidenceAccess.Link.
+//   WeightSettlementService.Position. Ficheiros privados: bytes (Fase 3.0), sem ligações.
 // O Jackson usa os nomes dos componentes dos registos (camelCase), datas LocalDateTime em ISO sem fuso
 // ("2026-12-16T18:52:59.724") e BigDecimal como número JSON.
 //
@@ -212,7 +212,7 @@ export type WeightCorrectionView = {
   differenceMzn: Money;
   reason: string | null;
   newPhotoAttached: boolean;
-  /** Fotografia exacta desta correcção (abre por /photos/{id}/url); null se não houve fotografia nova. */
+  /** Fotografia exacta desta correcção (abre por /photos/{id}/file); null se não houve fotografia nova. */
   photoId: number | null;
   requestedBy: string | null;
   requestedAt: string | null;
@@ -274,9 +274,6 @@ export type WeightRatesView = {
   defineIsExceptional: boolean;
 };
 
-/** FinanceEvidenceAccess.Link: ligação assinada temporária. */
-export type WeightEvidenceLink = { url: string; expiresInSeconds: number };
-
 // ───────────────────────────── caminhos no BFF ─────────────────────────────
 
 export const WEIGHT_API = "/api/admin/weight";
@@ -301,20 +298,19 @@ export function weightRatesPath() {
 }
 
 /**
- * Ligações a ficheiros privados. O parâmetro "_" muda a cada pedido para nunca reutilizar uma ligação guardada na
- * cache curta do adminApiFetch (o BFF não o encaminha ao backend).
+ * Ficheiros privados (Fase 3.0): o BFF devolve os BYTES do ficheiro (nunca uma ligação). Cada abertura é um pedido
+ * novo, autorizado e registado no backend (adminFetchFile não usa cache).
  */
 export function weightFilePath(
   target: { kind: "scale"; packageId: string | number } | { kind: "photo"; photoId: string | number } | { kind: "proof"; paymentId: string | number },
-  now = Date.now()
 ) {
   const base =
     target.kind === "scale"
-      ? `packages/${idOrThrow(target.packageId)}/scale-photo-url`
+      ? `packages/${idOrThrow(target.packageId)}/scale-photo`
       : target.kind === "photo"
-        ? `photos/${idOrThrow(target.photoId)}/url`
-        : `payments/${idOrThrow(target.paymentId)}/proof-url`;
-  return `${WEIGHT_API}/${base}?_=${now}`;
+        ? `photos/${idOrThrow(target.photoId)}/file`
+        : `payments/${idOrThrow(target.paymentId)}/proof`;
+  return `${WEIGHT_API}/${base}`;
 }
 
 /** Fase 2: POST multipart que regista o próximo pacote recebido e pesado. */

@@ -177,6 +177,47 @@ describe("charges, waivers, receipts and dispatches", () => {
     assert.deepEqual(billing.receiptActions({ status: "VOIDED" }), []);
   });
 
+  it("weight receipts are never voided and LEGACY receipts keep their actions (Fase 3.0)", () => {
+    for (const component of ["GOODS", "DELIVERY"]) {
+      assert.deepEqual(billing.receiptActions({ status: "PENDING_RECONCILIATION", component }), ["reconcile", "void"], component);
+      assert.deepEqual(billing.receiptActions({ status: "RECONCILED", component }), ["void"], component);
+    }
+    assert.deepEqual(billing.receiptActions({ status: "PENDING_RECONCILIATION", component: "WEIGHT" }), ["reconcile"]);
+    assert.deepEqual(billing.receiptActions({ status: "RECONCILED", component: "WEIGHT" }), []);
+    assert.deepEqual(billing.receiptActions({ status: "VOIDED", component: "WEIGHT" }), []);
+    assert.equal(billing.isWeightReceipt({ component: "WEIGHT" }), true);
+    assert.equal(billing.isWeightReceipt({ component: "GOODS" }), false);
+  });
+
+  it("only Finance (or SUPER_ADMIN with a reason) is offered weight reconciliation, never whoever took part (Fase 3.0)", () => {
+    const pending = { status: "PENDING_RECONCILIATION", component: "WEIGHT", createdBy: "fin.a@x.mz" };
+    assert.equal(billing.weightReconcileMode(["FINANCE_MANAGER"], "fin.b@x.mz", ["fin.a@x.mz"]), "routine");
+    assert.equal(billing.weightReconcileMode(["SUPER_ADMIN"], "super@x.mz", ["fin.a@x.mz"]), "intervention");
+    assert.equal(billing.weightReconcileMode(["FINANCE_MANAGER", "SUPER_ADMIN"], "fs@x.mz", []), "routine");
+    for (const role of ["ADMIN", "ORDER_MANAGER", "DELIVERY_MANAGER", "DELIVERY_DRIVER", "CUSTOMER_SUPPORT"]) {
+      assert.equal(billing.weightReconcileMode([role], "x@x.mz", []), null, role);
+    }
+    assert.equal(billing.weightReconcileMode(["FINANCE_MANAGER"], "FIN.A@x.mz", ["fin.a@x.mz"]), null);
+    assert.equal(billing.weightReconcileMode(["SUPER_ADMIN"], "super@x.mz", ["super@x.mz"]), null);
+    assert.equal(billing.weightReconcileMode(["FINANCE_MANAGER"], null, []), null);
+
+    assert.deepEqual(billing.receiptActions(pending, { roles: ["FINANCE_MANAGER"], email: "fin.b@x.mz" }), ["reconcile"]);
+    assert.deepEqual(billing.receiptActions(pending, { roles: ["FINANCE_MANAGER"], email: "fin.a@x.mz" }), []);
+    assert.deepEqual(billing.receiptActions(pending, { roles: ["ADMIN"], email: "admin@x.mz" }), []);
+    assert.deepEqual(billing.receiptActions(pending, { roles: ["SUPER_ADMIN"], email: "super@x.mz" }), ["reconcile"]);
+    // LEGACY: o ADMIN continua a reconciliar e a anular bens e entrega, mesmo sendo quem registou.
+    const goods = { status: "PENDING_RECONCILIATION", component: "GOODS", createdBy: "admin@x.mz" };
+    assert.deepEqual(billing.receiptActions(goods, { roles: ["ADMIN"], email: "admin@x.mz" }), ["reconcile", "void"]);
+  });
+
+  it("weight component and counter source have readable labels (Fase 3.0)", () => {
+    assert.equal(billing.reasonLabel("WEIGHT"), "Cobrança por peso");
+    assert.equal(billing.reasonLabel("COUNTER"), "Balcão");
+    assert.equal(billing.reasonLabel("GOODS"), "Bens");
+    assert.equal(billing.reasonLabel("DELIVERY"), "Entrega");
+    assert.deepEqual([...billing.RECEIPT_COMPONENTS], ["GOODS", "DELIVERY"]);
+  });
+
   it("only doubtful dispatches can be reviewed and unclassified ones count as financial", () => {
     assert.deepEqual(billing.dispatchReviewActions({ status: "REVIEW_REQUIRED" }), ["MARK_SENT", "RESEND", "DISCARD"]);
     assert.deepEqual(billing.dispatchReviewActions({ status: "UNCERTAIN" }), ["MARK_SENT", "RESEND", "DISCARD"]);

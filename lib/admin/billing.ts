@@ -384,9 +384,11 @@ const REASON_LABELS: Record<string, string> = {
   LINE_PRICE_INCREASE: "Subida de preço do fornecedor",
   GOODS: "Bens",
   DELIVERY: "Entrega",
+  WEIGHT: "Cobrança por peso",
   PAYSUITE: "PaySuite",
   MANUAL_PROOF: "Comprovativo manual",
   CASH_ON_DELIVERY: "Dinheiro na entrega",
+  COUNTER: "Balcão",
   BANK_STATEMENT: "Extracto bancário",
   MPESA: "M-Pesa",
   EMOLA: "e-Mola",
@@ -472,9 +474,46 @@ export function canReviewProof(proof: ChargeProof) {
   return proof.status === "SUBMITTED";
 }
 
-export function receiptActions(receipt: Receipt): Array<"reconcile" | "void"> {
-  if (receipt.status === "PENDING_RECONCILIATION") return ["reconcile", "void"];
-  if (receipt.status === "RECONCILED") return ["void"];
+/** Recibos da cobrança por peso nunca se anulam (o backend recusa com WEIGHT_RECEIPT_VOID_NOT_SUPPORTED). */
+export function isWeightReceipt(receipt: Pick<Receipt, "component">) {
+  return receipt.component === "WEIGHT";
+}
+
+/**
+ * Fase 3.0 — quem pode reconciliar dinheiro da cobrança por peso (recibo WEIGHT ou transferência do estafeta com
+ * dinheiro de peso). Só para esconder botões e pedir o motivo: o backend decide sempre (e também verifica quem enviou
+ * ou validou o pagamento, que o painel não conhece).
+ * - "routine": FINANCE_MANAGER;
+ * - "intervention": SUPER_ADMIN sem cargo das Finanças (motivo obrigatório, fica na auditoria);
+ * - null: ADMIN e restantes cargos, ou quem participou no pagamento (registou o recibo ou tem o dinheiro).
+ */
+export type WeightReconcileMode = "routine" | "intervention" | null;
+export const WEIGHT_INTERVENTION_REASON_MIN = 10;
+
+export function weightReconcileMode(
+  roles: readonly string[],
+  actorEmail: string | null | undefined,
+  involved: ReadonlyArray<string | null | undefined>,
+): WeightReconcileMode {
+  if (!actorEmail || involved.some((person) => sameActor(person, actorEmail))) return null;
+  if (roles.includes("FINANCE_MANAGER")) return "routine";
+  if (roles.includes("SUPER_ADMIN")) return "intervention";
+  return null;
+}
+
+export type ReceiptActor = { roles: readonly string[]; email: string | null | undefined };
+
+export function receiptActions(
+  receipt: Pick<Receipt, "status"> & Partial<Pick<Receipt, "component" | "createdBy">>,
+  actor?: ReceiptActor,
+): Array<"reconcile" | "void"> {
+  const weight = receipt.component === "WEIGHT";
+  const canVoid = !weight;
+  const canReconcile = !weight || !actor || weightReconcileMode(actor.roles, actor.email, [receipt.createdBy]) !== null;
+  if (receipt.status === "PENDING_RECONCILIATION") {
+    return [...(canReconcile ? ["reconcile" as const] : []), ...(canVoid ? ["void" as const] : [])];
+  }
+  if (receipt.status === "RECONCILED") return canVoid ? ["void"] : [];
   return [];
 }
 

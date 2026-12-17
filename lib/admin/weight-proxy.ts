@@ -1,6 +1,6 @@
 // Cobrança por peso — lista FECHADA dos endpoints que o painel pode chamar através de /api/admin/weight/**.
 // Fase 1: os cinco GET de consulta. Fase 2: uma única escrita, POST orders/:id/packages (recepção e pesagem de um
-// pacote). Tudo o resto (outro método, outro caminho, ids inválidos, segmentos estranhos) é recusado com 404 sem
+// pacote). Fase 3.0: os três ficheiros privados chegam em BYTES (já não há ligações temporárias). Tudo o resto (outro método, outro caminho, ids inválidos, segmentos estranhos) é recusado com 404 sem
 // chegar ao backend.
 // A autorização efectiva é sempre do backend (SecurityConfig + @PreAuthorize + WeightVisibility).
 
@@ -13,7 +13,7 @@ function compile(templates: string[]) {
 }
 
 const WEIGHT_RULES: Record<WeightProxyMethod, RegExp[]> = {
-  GET: compile(["orders/:id", "rates", "packages/:id/scale-photo-url", "photos/:id/url", "payments/:id/proof-url"]),
+  GET: compile(["orders/:id", "rates", "packages/:id/scale-photo", "photos/:id/file", "payments/:id/proof"]),
   POST: compile(["orders/:id/packages"]),
 };
 
@@ -26,4 +26,20 @@ export function resolveWeightBackendPath(method: string, segments: readonly stri
   if (segments.some((segment) => typeof segment !== "string" || !/^[a-z0-9-]+$/.test(segment))) return null;
   const joined = segments.join("/");
   return rules.some((pattern) => pattern.test(joined)) ? `/admin/weight/${joined}` : null;
+}
+
+const FILE_RULES = compile(["packages/:id/scale-photo", "photos/:id/file", "payments/:id/proof"]);
+
+/** Verdadeiro quando o caminho do backend devolve um ficheiro (bytes), não JSON. */
+export function isWeightFileBackendPath(backendPath: string) {
+  const prefix = "/admin/weight/";
+  return backendPath.startsWith(prefix) && FILE_RULES.some((pattern) => pattern.test(backendPath.slice(prefix.length)));
+}
+
+/** Tipos que o painel aceita mostrar (o backend confirma-os pelos primeiros bytes do ficheiro). */
+export const WEIGHT_FILE_TYPES = ["image/jpeg", "image/png", "image/webp", "application/pdf"] as const;
+
+export function weightFileType(contentType: string | null | undefined) {
+  const type = String(contentType ?? "").split(";")[0].trim().toLowerCase();
+  return (WEIGHT_FILE_TYPES as readonly string[]).includes(type) ? type : null;
 }

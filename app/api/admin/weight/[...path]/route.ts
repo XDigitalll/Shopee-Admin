@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { fetchBackend, forwardXsrfCookie, jsonError, jsonErrorPayload, parseBackendJson, relayAuthFailure } from "@/app/api/admin/_utils";
-import { resolveWeightBackendPath, type WeightProxyMethod } from "@/lib/admin/weight-proxy";
+import { isWeightFileBackendPath, resolveWeightBackendPath, weightFileType, type WeightProxyMethod } from "@/lib/admin/weight-proxy";
 
 type RouteContext = { params: Promise<{ path: string[] }> };
 
@@ -9,6 +9,7 @@ type RouteContext = { params: Promise<{ path: string[] }> };
 // os GET de consulta e, na fase 2, o POST de recepção de pacote (multipart com a fotografia da balança, corpo em bytes
 // e Idempotency-Key preservada). A sessão segue pelo cookie httpOnly através de fetchBackend (o browser nunca vê o
 // token). PUT, PATCH e DELETE não são exportados, por isso o Next responde 405 sem chamar o backend.
+// Fase 3.0: os ficheiros privados (fotografias e comprovativos) passam em BYTES, em stream, sem ligação temporária.
 async function proxy(request: NextRequest, context: RouteContext, method: WeightProxyMethod) {
   const { path } = await context.params;
   const backendPath = resolveWeightBackendPath(method, path);
@@ -17,6 +18,8 @@ async function proxy(request: NextRequest, context: RouteContext, method: Weight
   }
 
   const headers = new Headers();
+  const isFile = method === "GET" && isWeightFileBackendPath(backendPath);
+  if (isFile) headers.set("Accept", "*/*");
   if (method === "POST") {
     const idempotencyKey = request.headers.get("idempotency-key");
     if (idempotencyKey) headers.set("Idempotency-Key", idempotencyKey);
@@ -34,6 +37,9 @@ async function proxy(request: NextRequest, context: RouteContext, method: Weight
   }
 
   await relayAuthFailure(backendResponse);
+  if (isFile && backendResponse.ok) {
+    return fileResponse(backendResponse);
+  }
   const payload = await parseBackendJson<unknown>(backendResponse);
   if (!backendResponse.ok) {
     return jsonErrorPayload(
@@ -44,8 +50,34 @@ async function proxy(request: NextRequest, context: RouteContext, method: Weight
   }
 
   const response = NextResponse.json(payload, { status: backendResponse.status });
-  // Ligações assinadas e dados financeiros: nunca em cache.
+  // Dados financeiros: nunca em cache.
   response.headers.set("Cache-Control", "no-store");
+  forwardXsrfCookie(backendResponse, response);
+  return response;
+}
+
+/**
+ * Ficheiro privado: os bytes seguem em stream (sem os carregar em memória). Só os tipos da lista fechada; nunca em
+ * cache; o navegador não pode interpretar o ficheiro como outro tipo nem executar nada nele.
+ */
+function fileResponse(backendResponse: Response) {
+  const type = weightFileType(backendResponse.headers.get("content-type"));
+  if (!type || !backendResponse.body) {
+    void backendResponse.body?.cancel();
+    return jsonError("O ficheiro nao pode ser mostrado.", 502);
+  }
+  const headers = new Headers({
+    "Content-Type": type,
+    "Cache-Control": "private, no-store, max-age=0",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Cross-Origin-Resource-Policy": "same-origin",
+  });
+  const length = backendResponse.headers.get("content-length");
+  if (length && /^\d+$/.test(length)) headers.set("Content-Length", length);
+  const disposition = backendResponse.headers.get("content-disposition");
+  if (disposition && /^inline; filename="[a-z0-9.-]+"$/.test(disposition)) headers.set("Content-Disposition", disposition);
+  const response = new NextResponse(backendResponse.body, { status: 200, headers });
   forwardXsrfCookie(backendResponse, response);
   return response;
 }

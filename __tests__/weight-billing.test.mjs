@@ -22,7 +22,7 @@ import {
   weightReceivePackagePath,
   weightStatus,
 } from "../lib/admin/weight-billing.ts";
-import { resolveWeightBackendPath } from "../lib/admin/weight-proxy.ts";
+import { isWeightFileBackendPath, resolveWeightBackendPath, weightFileType } from "../lib/admin/weight-proxy.ts";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const seg = (path) => path.split("/");
@@ -33,9 +33,9 @@ test("proxy da cobranca por peso: so os cinco GET da fase 0", () => {
   const allowed = [
     ["orders/42", "/admin/weight/orders/42"],
     ["rates", "/admin/weight/rates"],
-    ["packages/7/scale-photo-url", "/admin/weight/packages/7/scale-photo-url"],
-    ["photos/9/url", "/admin/weight/photos/9/url"],
-    ["payments/3/proof-url", "/admin/weight/payments/3/proof-url"],
+    ["packages/7/scale-photo", "/admin/weight/packages/7/scale-photo"],
+    ["photos/9/file", "/admin/weight/photos/9/file"],
+    ["payments/3/proof", "/admin/weight/payments/3/proof"],
   ];
   for (const [path, backend] of allowed) {
     assert.equal(resolveWeightBackendPath("GET", seg(path)), backend, path);
@@ -88,6 +88,10 @@ test("proxy da cobranca por peso: recusa caminhos, ids e segmentos fora da lista
     "photos/9",
     "payments/3",
     "payments/3/confirm",
+    // Fase 3.0: as ligações temporárias antigas deixaram de existir.
+    "packages/7/scale-photo-url",
+    "photos/9/url",
+    "payments/3/proof-url",
     "switch",
     "settings",
     "Orders/1",
@@ -108,7 +112,7 @@ test("proxy da cobranca por peso: recusa caminhos, ids e segmentos fora da lista
 });
 
 test("o proxy financeiro antigo nao serve endpoints de peso", () => {
-  for (const path of ["weight/orders/1", "weight/rates", "weight/payments/1/proof-url"]) {
+  for (const path of ["weight/orders/1", "weight/rates", "weight/payments/1/proof", "weight/payments/1/proof-url"]) {
     assert.equal(resolveBillingBackendPath("GET", seg(path)), null, path);
   }
 });
@@ -206,15 +210,40 @@ test("as primeiras paginas de cada cargo nao mudaram", () => {
 
 // ───────────────────────────── caminhos e etiquetas ─────────────────────────────
 
-test("caminhos do BFF: ids validados, ligacoes nunca reutilizadas", () => {
+test("ficheiros privados (Fase 3.0): bytes em stream pelo BFF, tipos fechados, sem cache nem ligacoes", () => {
+  for (const path of ["/admin/weight/packages/7/scale-photo", "/admin/weight/photos/9/file", "/admin/weight/payments/3/proof"]) {
+    assert.equal(isWeightFileBackendPath(path), true, path);
+  }
+  for (const path of ["/admin/weight/orders/7", "/admin/weight/rates", "/admin/weight/orders/7/packages", "/admin/finance/x"]) {
+    assert.equal(isWeightFileBackendPath(path), false, path);
+  }
+  assert.equal(weightFileType("image/png"), "image/png");
+  assert.equal(weightFileType("application/pdf;charset=binary"), "application/pdf");
+  for (const bad of ["text/html", "image/svg+xml", "application/octet-stream", "", null, undefined]) {
+    assert.equal(weightFileType(bad), null, String(bad));
+  }
+  const route = read("app/api/admin/weight/[...path]/route.ts");
+  assert.match(route, /new NextResponse\(backendResponse\.body, \{ status: 200, headers \}\)/, "stream, sem carregar em memoria");
+  assert.match(route, /"X-Content-Type-Options": "nosniff"/);
+  assert.match(route, /"Cache-Control": "private, no-store, max-age=0"/);
+  assert.match(route, /"Content-Security-Policy": "default-src 'none'; sandbox"/);
+  assert.match(route, /const type = weightFileType\(/);
+  const common = read("components/admin/weight/weight-common.tsx");
+  assert.match(common, /adminFetchFile\(weightFilePath\(target\)\)/);
+  assert.match(common, /URL\.createObjectURL/);
+  assert.match(common, /URL\.revokeObjectURL/);
+  assert.doesNotMatch(common, /window\.open/, "nunca abre ligacoes externas");
+  assert.doesNotMatch(read("lib/admin/weight-billing.ts"), /expiresInSeconds|signedUrl|WeightEvidenceLink/);
+});
+
+test("caminhos do BFF: ids validados, ficheiros em bytes", () => {
   assert.equal(weightOrderPath(12), "/api/admin/weight/orders/12");
   assert.equal(weightOrderPath("12"), "/api/admin/weight/orders/12");
   assert.equal(weightRatesPath(), "/api/admin/weight/rates");
   assert.equal(weightOrderPagePath("8"), "/admin/weight/orders/8");
-  assert.equal(weightFilePath({ kind: "scale", packageId: 7 }, 111), "/api/admin/weight/packages/7/scale-photo-url?_=111");
-  assert.equal(weightFilePath({ kind: "photo", photoId: "9" }, 222), "/api/admin/weight/photos/9/url?_=222");
-  assert.equal(weightFilePath({ kind: "proof", paymentId: 3 }, 333), "/api/admin/weight/payments/3/proof-url?_=333");
-  assert.notEqual(weightFilePath({ kind: "photo", photoId: 9 }, 1), weightFilePath({ kind: "photo", photoId: 9 }, 2));
+  assert.equal(weightFilePath({ kind: "scale", packageId: 7 }), "/api/admin/weight/packages/7/scale-photo");
+  assert.equal(weightFilePath({ kind: "photo", photoId: "9" }), "/api/admin/weight/photos/9/file");
+  assert.equal(weightFilePath({ kind: "proof", paymentId: 3 }), "/api/admin/weight/payments/3/proof");
   for (const bad of ["abc", "1/2", "../x", "", "-1", 0, -4, 1.5, null, undefined]) {
     assert.throws(() => weightOrderPath(bad), String(bad));
     assert.equal(isWeightId(bad), false, String(bad));

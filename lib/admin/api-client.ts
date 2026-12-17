@@ -170,6 +170,28 @@ async function executeRequest(path: string, options: ApiOptions = {}) {
   return fetch(path, { ...options, headers, cache: "no-store" });
 }
 
+/**
+ * GET de um ficheiro privado (bytes), com a mesma renovação de sessão do adminApiFetch. Nunca usa a cache curta dos
+ * GET (cada abertura é um pedido novo, autorizado e registado no backend). Erros chegam como ApiError.
+ */
+export async function adminFetchFile(path: string): Promise<{ blob: Blob; contentType: string }> {
+  let response = await executeRequest(path, { method: "GET" });
+  if (response.status === 401) {
+    const refreshed = await refreshAdminSession();
+    if (refreshed) response = await executeRequest(path, { method: "GET" });
+  }
+  if (response.status === 401) {
+    clearAdminSession();
+    window.location.href = "/admin/login";
+    throw createApiError({ message: "Sessao expirada. Entra novamente." }, response.status);
+  }
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw createApiError(payload || { message: "Sem permissao para esta acao." }, response.status);
+  }
+  return { blob: await response.blob(), contentType: response.headers.get("content-type") ?? "" };
+}
+
 export async function adminApiFetch<T>(path: string, options: ApiOptions = {}) {
   const method = String(options.method || "GET").toUpperCase();
   const canUseGetCache =
