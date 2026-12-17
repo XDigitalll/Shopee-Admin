@@ -30,7 +30,11 @@ import { humanizeOrderStatus } from "@/lib/admin/format";
 import { hasPermission } from "@/lib/admin/permissions";
 import {
   CANCEL_REASON_MIN,
+  COURIER_NOTE_MIN,
   DECISION_NOTE_MIN,
+  REJECT_NOTE_MIN,
+  SHORTFALL_NOTE_MIN,
+  VOID_REASON_MIN,
   MONEY_INPUT_ERROR,
   PACKAGE_TEXT_MAX,
   SCALE_PHOTO_ACCEPT,
@@ -39,13 +43,18 @@ import {
   activePackages,
   allowedOperation,
   canDecideRequest,
+  canRecordCounterPayment,
+  canResolveShortfall,
   chargeActions,
   chargeablePackages,
+  courierDueCharges,
+  exactAmountError,
   formatKg,
   operationLabel,
   optionalPackageText,
   packageActions,
   parseMoneyInput,
+  paymentActions,
   parseWeightKgInput,
   receivePackageErrorMessage,
   receptionActions,
@@ -59,23 +68,32 @@ import {
   weightCancelRequestPath,
   weightChargeRequestPath,
   weightChargesPath,
+  weightConfirmPaymentPath,
   weightCorrectionPath,
+  weightCounterPaymentPath,
+  weightCourierPaymentPath,
   weightMinimumPath,
   weightOrderPath,
   weightReceivePackagePath,
   weightReceptionPath,
+  weightRejectPaymentPath,
   weightRequestDecisionPath,
+  weightResolveShortfallPath,
   weightStatus,
   weightVoidPackagePath,
+  weightVoidPaymentPath,
   weightWriteErrorMessage,
   type WeightChargeResult,
   type WeightChargeView,
   type WeightCorrectionResult,
+  type WeightDueChargeView,
   type WeightOrderView as OrderView,
   type WeightPackageReceived,
   type WeightPackageView,
+  type WeightPaymentView,
   type WeightRequestResult,
   type WeightRequestView,
+  type WeightShortfallView,
 } from "@/lib/admin/weight-billing";
 
 const DENIED =
@@ -401,6 +419,169 @@ function decideRequestDialog(request: WeightRequestView, approve: boolean, onDon
   };
 }
 
+// ───────────────────────────── fase 3.4: pagamentos ─────────────────────────────
+
+const AMOUNT_FIELD_HINT = "Só o valor exacto da cobrança é aceite.";
+
+/** As Finanças confirmam a transferência: só pelo valor exacto (decisão 11). */
+function confirmTransferDialog(payment: WeightPaymentView, exceptional: boolean, onDone: () => void): ActionRequest {
+  return {
+    title: "Confirmar a transferência",
+    message: [
+      `Confirme o valor que entrou de facto na conta. A cobrança é de ${money(payment.expectedAmountMzn)}; um valor diferente é recusado (rejeite o comprovativo e, se o cliente pagou a mais, trate-o como reembolso).`,
+      "A cobrança fica paga e o recebimento fica por reconciliar. Quem enviou o comprovativo não o pode confirmar.",
+      exceptional ? "Como SUPER_ADMIN, fica registado como intervenção excepcional." : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+    confirmLabel: "Confirmar pagamento",
+    fields: [
+      { name: "receivedAmount", label: "Valor recebido (MZN)", required: true, inputMode: "decimal", hint: AMOUNT_FIELD_HINT },
+      { name: "note", label: "Nota (opcional)", kind: "textarea", maxLength: 1000 },
+    ],
+    submit: async (values) => {
+      const amountError = exactAmountError(values.receivedAmount, payment.expectedAmountMzn);
+      if (amountError) throw new Error(amountError);
+      try {
+        await billingWrite(weightConfirmPaymentPath(payment.id), "POST", {
+          receivedAmountMzn: parseMoneyInput(values.receivedAmount),
+          note: String(values.note ?? "").trim() || null,
+        });
+        onDone();
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível confirmar o pagamento."));
+      }
+    },
+  };
+}
+
+/** As Finanças rejeitam o comprovativo: a cobrança volta a estar por pagar. */
+function rejectTransferDialog(payment: WeightPaymentView, onDone: () => void): ActionRequest {
+  return {
+    title: "Rejeitar o comprovativo",
+    message: "A cobrança volta a estar por pagar e o cliente pode enviar outro comprovativo.",
+    confirmLabel: "Rejeitar comprovativo",
+    danger: true,
+    fields: [{ name: "note", label: "Motivo", kind: "textarea", required: true, hint: `Mínimo ${REJECT_NOTE_MIN} caracteres.` }],
+    submit: async (values) => {
+      const note = requiredReason(values.note, `Indique o motivo da rejeição (mínimo ${REJECT_NOTE_MIN} caracteres).`, REJECT_NOTE_MIN);
+      if (note.error) throw new Error(note.error);
+      try {
+        await billingWrite(weightRejectPaymentPath(payment.id), "POST", { note: note.value });
+        onDone();
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível rejeitar o comprovativo."));
+      }
+    },
+  };
+}
+
+/** As Finanças anulam um pagamento confirmado por engano, antes da reconciliação (decisão 10). */
+function voidPaymentDialog(payment: WeightPaymentView, exceptional: boolean, onDone: () => void): ActionRequest {
+  return {
+    title: "Anular o pagamento",
+    message: [
+      "Use só para um pagamento confirmado por engano. O pagamento e o recibo ficam anulados, a cobrança volta a estar por pagar e os pacotes voltam a «em cobrança».",
+      "Só é possível antes da reconciliação e sem pacotes levantados; depois disso, use o reembolso. Quem registou, validou ou recebeu o pagamento não o pode anular.",
+      exceptional ? "Como SUPER_ADMIN, fica registado como intervenção excepcional." : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+    confirmLabel: "Anular pagamento",
+    danger: true,
+    fields: [{ name: "reason", label: "Motivo", kind: "textarea", required: true, hint: `Mínimo ${VOID_REASON_MIN} caracteres. Fica na auditoria.` }],
+    submit: async (values) => {
+      const reason = requiredReason(values.reason, `Indique o motivo da anulação (mínimo ${VOID_REASON_MIN} caracteres).`, VOID_REASON_MIN);
+      if (reason.error) throw new Error(reason.error);
+      try {
+        await billingWrite(weightVoidPaymentPath(payment.id), "POST", { reason: reason.value });
+        onDone();
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível anular o pagamento."));
+      }
+    },
+  };
+}
+
+/** Pagamento ao balcão registado pelas Finanças (valor exacto; fica por reconciliar por outra pessoa). */
+function counterPaymentDialog(charge: WeightChargeView, exceptional: boolean, onDone: () => void): ActionRequest {
+  return {
+    title: `Pagamento ao balcão · cobrança ${charge.chargeNo}`,
+    message: [
+      `Registe o valor recebido ao balcão. A cobrança é de ${money(charge.totalAmountMzn)}; só o valor exacto é aceite.`,
+      "A cobrança fica paga e o recebimento fica por reconciliar por outra pessoa das Finanças.",
+      exceptional ? "Como SUPER_ADMIN, fica registado como intervenção excepcional." : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+    confirmLabel: "Registar pagamento",
+    fields: [
+      { name: "amount", label: "Valor recebido (MZN)", required: true, inputMode: "decimal", hint: AMOUNT_FIELD_HINT },
+      { name: "reference", label: "Referência (opcional)", maxLength: 120, hint: "Ex.: número do talão ou da transacção feita na hora." },
+      { name: "note", label: "Nota (opcional)", kind: "textarea", maxLength: 1000 },
+    ],
+    submit: async (values) => {
+      const amountError = exactAmountError(values.amount, charge.totalAmountMzn);
+      if (amountError) throw new Error(amountError);
+      try {
+        await billingWrite(weightCounterPaymentPath(charge.id), "POST", {
+          amountMzn: parseMoneyInput(values.amount),
+          reference: String(values.reference ?? "").trim() || null,
+          note: String(values.note ?? "").trim() || null,
+        });
+        onDone();
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível registar o pagamento."));
+      }
+    },
+  };
+}
+
+/** Dinheiro recebido pelo estafeta na porta: excepção, sempre com motivo (regra B). */
+function courierPaymentDialog(due: WeightDueChargeView, onDone: () => void): ActionRequest {
+  return {
+    title: `Dinheiro recebido na porta · cobrança ${due.chargeNo}`,
+    message: `O pagamento normal é por transferência. Registe dinheiro vivo só como excepção e diga porquê. O valor tem de ser exactamente ${money(due.totalAmountMzn)}. O dinheiro fica em seu nome (estafeta atribuído) até as Finanças confirmarem a transferência.`,
+    confirmLabel: "Registar dinheiro recebido",
+    fields: [
+      { name: "amount", label: "Valor recebido (MZN)", required: true, inputMode: "decimal", hint: AMOUNT_FIELD_HINT },
+      { name: "note", label: "Motivo do pagamento em dinheiro", kind: "textarea", required: true, hint: `Mínimo ${COURIER_NOTE_MIN} caracteres.` },
+    ],
+    submit: async (values) => {
+      const amountError = exactAmountError(values.amount, due.totalAmountMzn);
+      if (amountError) throw new Error(amountError);
+      const note = requiredReason(values.note, `Indique o motivo (mínimo ${COURIER_NOTE_MIN} caracteres).`, COURIER_NOTE_MIN);
+      if (note.error) throw new Error(note.error);
+      try {
+        await billingWrite(weightCourierPaymentPath(due.chargeId), "POST", { amountMzn: parseMoneyInput(values.amount), note: note.value });
+        onDone();
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível registar o dinheiro recebido."));
+      }
+    },
+  };
+}
+
+/** As Finanças fecham uma falta do estafeta com uma nota (sem descontos no pagamento do estafeta). */
+export function resolveShortfallDialog(shortfall: WeightShortfallView, onDone: () => void): ActionRequest {
+  return {
+    title: "Resolver a falta do estafeta",
+    message: `Faltam ${money(shortfall.shortfallMzn)} entregues por ${shortfall.courier}. O cliente pagou o valor certo e não volta a ser cobrado; não há descontos no pagamento do estafeta. Explique como ficou resolvido.`,
+    confirmLabel: "Marcar como resolvida",
+    fields: [{ name: "note", label: "Como foi resolvida", kind: "textarea", required: true, hint: `Mínimo ${SHORTFALL_NOTE_MIN} caracteres. Fica na auditoria.` }],
+    submit: async (values) => {
+      const note = requiredReason(values.note, `Explique a resolução (mínimo ${SHORTFALL_NOTE_MIN} caracteres).`, SHORTFALL_NOTE_MIN);
+      if (note.error) throw new Error(note.error);
+      try {
+        await billingWrite(weightResolveShortfallPath(shortfall.id), "POST", { note: note.value });
+        onDone();
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível resolver a falta."));
+      }
+    },
+  };
+}
+
 /** Acções da página (abrem o diálogo; o resultado aparece numa mensagem e a vista volta a ser consultada). */
 type Actions = {
   receive: () => void;
@@ -414,6 +595,12 @@ type Actions = {
   cancelCharge: (charge: WeightChargeView) => void;
   requestCancel: (charge: WeightChargeView) => void;
   decide: (request: WeightRequestView, approve: boolean) => void;
+  confirmTransfer: (payment: WeightPaymentView) => void;
+  rejectTransfer: (payment: WeightPaymentView) => void;
+  voidPayment: (payment: WeightPaymentView) => void;
+  counterPayment: (charge: WeightChargeView) => void;
+  courierPayment: (due: WeightDueChargeView) => void;
+  resolveShortfall: (shortfall: WeightShortfallView) => void;
 };
 
 /** Detalhe da cobrança por peso de uma encomenda. Cada secção só aparece se o backend a enviou. */
@@ -466,6 +653,29 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
             setNotice(approve ? "Pedido aprovado: cobrança cancelada." : "Pedido recusado: a cobrança mantém-se."),
           ),
         ),
+      confirmTransfer: (payment) =>
+        open(
+          confirmTransferDialog(payment, Boolean(allowedOperation(view, "REVIEW_TRANSFER")?.exceptional), () =>
+            setNotice("Pagamento confirmado: a cobrança está paga e o recebimento fica por reconciliar."),
+          ),
+        ),
+      rejectTransfer: (payment) =>
+        open(rejectTransferDialog(payment, () => setNotice("Comprovativo rejeitado: a cobrança volta a estar por pagar."))),
+      voidPayment: (payment) =>
+        open(
+          voidPaymentDialog(payment, Boolean(allowedOperation(view, "VOID_WEIGHT_PAYMENT")?.exceptional), () =>
+            setNotice("Pagamento anulado: a cobrança volta a estar por pagar."),
+          ),
+        ),
+      counterPayment: (charge) =>
+        open(
+          counterPaymentDialog(charge, Boolean(allowedOperation(view, "RECORD_COUNTER_PAYMENT")?.exceptional), () =>
+            setNotice(`Pagamento ao balcão registado: cobrança ${charge.chargeNo} paga.`),
+          ),
+        ),
+      courierPayment: (due) =>
+        open(courierPaymentDialog(due, () => setNotice(`Dinheiro registado: cobrança ${due.chargeNo} paga, dinheiro em mão do estafeta.`))),
+      resolveShortfall: (shortfall) => open(resolveShortfallDialog(shortfall, () => setNotice("Falta do estafeta resolvida."))),
     };
   }
 
@@ -478,7 +688,7 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
             Cobrança por peso {data?.orderCode ? `· ${data.orderCode}` : `· encomenda ${orderId}`}
           </h1>
           <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
-            Pacotes, recepção, taxa mínima e cobranças. Pagamentos, dispensas e levantamentos chegam nas próximas fases.
+            Pacotes, recepção, taxa mínima, cobranças e pagamentos. Dispensas e levantamentos chegam nas próximas fases.
           </p>
         </div>
       </header>
@@ -526,12 +736,13 @@ function Body({ view, actions }: { view: OrderView; actions: Actions }) {
       {view.delivery ? <DeliverySection view={view} /> : null}
       {view.packages ? <PackagesSection view={view} actions={actions} /> : null}
       {view.minimum ? <MinimumSection view={view} actions={actions} /> : null}
+      <CourierCashSection view={view} actions={actions} />
       {view.charges ? <ChargesSection view={view} actions={actions} /> : null}
-      {view.payments ? <PaymentsSection view={view} /> : null}
+      {view.payments ? <PaymentsSection view={view} actions={actions} /> : null}
       {view.pickups ? <PickupsSection view={view} /> : null}
       {view.waivers ? <WaiversSection view={view} /> : null}
       {view.requests ? <RequestsSection view={view} actions={actions} /> : null}
-      {view.finance ? <FinanceSection view={view} /> : null}
+      {view.finance ? <FinanceSection view={view} actions={actions} /> : null}
     </>
   );
 }
@@ -798,7 +1009,7 @@ function ChargesSection({ view, actions }: { view: OrderView; actions: Actions }
                   </table>
                 </div>
               ) : null}
-              <ChargeButtons charge={charge} allowed={allowed} actions={actions} />
+              <ChargeButtons charge={charge} allowed={allowed} counter={canRecordCounterPayment(view, charge)} actions={actions} />
             </article>
           ))}
         </div>
@@ -811,17 +1022,24 @@ function ChargesSection({ view, actions }: { view: OrderView; actions: Actions }
 function ChargeButtons({
   charge,
   allowed,
+  counter,
   actions,
 }: {
   charge: WeightChargeView;
   allowed: ReturnType<typeof chargeActions>;
+  counter: boolean;
   actions: Actions;
 }) {
   const cancel = allowed.cancel(charge);
   const request = allowed.requestCancel(charge);
-  if (!cancel && !request) return null;
+  if (!cancel && !request && !counter) return null;
   return (
     <div className="mt-3 flex flex-wrap gap-2 border-t border-[var(--color-border)] pt-3">
+      {counter ? (
+        <button type="button" className={`${primaryButton} min-h-11 px-4 text-sm`} onClick={() => actions.counterPayment(charge)}>
+          Registar pagamento ao balcão
+        </button>
+      ) : null}
       {cancel ? (
         <button
           type="button"
@@ -840,7 +1058,35 @@ function ChargeButtons({
   );
 }
 
-function PaymentsSection({ view }: { view: OrderView }) {
+/** Estafeta e gestor de entregas: cobranças a receber na porta (só aparece com o registo permitido e em entrega). */
+function CourierCashSection({ view, actions }: { view: OrderView; actions: Actions }) {
+  const due = courierDueCharges(view);
+  if (due.length === 0) return null;
+  return (
+    <Section
+      title="Receber na entrega"
+      description="O pagamento normal é por transferência. Dinheiro vivo só como excepção, com o motivo, e sempre o valor exacto."
+    >
+      <ul className="space-y-2 text-sm">
+        {due.map((charge) => (
+          <li
+            key={charge.chargeId}
+            className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--color-border)] px-3 py-2"
+          >
+            <span>
+              Cobrança {charge.chargeNo} · <strong>{money(charge.totalAmountMzn)}</strong>
+            </span>
+            <button type="button" className={`${smallButton} min-h-11 px-4`} onClick={() => actions.courierPayment(charge)}>
+              Registar dinheiro recebido
+            </button>
+          </li>
+        ))}
+      </ul>
+    </Section>
+  );
+}
+
+function PaymentsSection({ view, actions }: { view: OrderView; actions: Actions }) {
   const list = view.payments!;
   return (
     <Section title="Pagamentos">
@@ -864,12 +1110,22 @@ function PaymentsSection({ view }: { view: OrderView }) {
                 {payment.reviewedBy !== null ? <Fact label="Revisto por">{text(payment.reviewedBy)}</Fact> : null}
                 {payment.reviewedAt !== null ? <Fact label="Revisto em">{dateTime(payment.reviewedAt)}</Fact> : null}
                 {payment.reviewNote !== null ? <Fact label="Nota">{text(payment.reviewNote)}</Fact> : null}
+                {payment.receiptStatus ? (
+                  <Fact label="Recebimento">
+                    {weightStatus("receipt", payment.receiptStatus).label}
+                    {payment.inCourierHandover ? " · em transferência do estafeta" : ""}
+                  </Fact>
+                ) : null}
+                {payment.voidedBy ? <Fact label="Anulado por">{text(payment.voidedBy)}</Fact> : null}
+                {payment.voidedAt ? <Fact label="Anulado em">{dateTime(payment.voidedAt)}</Fact> : null}
+                {payment.voidReason ? <Fact label="Motivo da anulação">{text(payment.voidReason)}</Fact> : null}
               </div>
               {payment.proofFileAvailable ? (
                 <div className="mt-3">
                   <WeightFileButton target={{ kind: "proof", paymentId: payment.id }} label="Ver comprovativo" />
                 </div>
               ) : null}
+              <PaymentButtons view={view} payment={payment} actions={actions} />
             </article>
           ))}
         </div>
@@ -979,7 +1235,85 @@ function RequestsSection({ view, actions }: { view: OrderView; actions: Actions 
   );
 }
 
-function FinanceSection({ view }: { view: OrderView }) {
+/** Confirmar/rejeitar transferência e anular um pagamento confirmado por engano (o backend volta a verificar). */
+function PaymentButtons({ view, payment, actions }: { view: OrderView; payment: WeightPaymentView; actions: Actions }) {
+  const allowed = paymentActions(view, payment);
+  if (!allowed.confirm && !allowed.reject && !allowed.void) return null;
+  return (
+    <div className="mt-3 flex flex-wrap gap-2 border-t border-[var(--color-border)] pt-3">
+      {allowed.confirm ? (
+        <button type="button" className={`${primaryButton} min-h-11 px-4 text-sm`} onClick={() => actions.confirmTransfer(payment)}>
+          Confirmar pagamento
+        </button>
+      ) : null}
+      {allowed.reject ? (
+        <button
+          type="button"
+          className={`${smallButton} min-h-11 px-4 text-[var(--color-danger)]`}
+          onClick={() => actions.rejectTransfer(payment)}
+        >
+          Rejeitar comprovativo
+        </button>
+      ) : null}
+      {allowed.void ? (
+        <button
+          type="button"
+          className={`${smallButton} min-h-11 px-4 text-[var(--color-danger)]`}
+          onClick={() => actions.voidPayment(payment)}
+        >
+          Anular pagamento
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/** Faltas do estafeta (decisão 9): nunca são dívida do cliente; as Finanças resolvem com uma nota. */
+export function ShortfallList({
+  list,
+  canResolve,
+  onResolve,
+  showOrder = false,
+}: {
+  list: WeightShortfallView[];
+  canResolve: (shortfall: WeightShortfallView) => boolean;
+  onResolve: (shortfall: WeightShortfallView) => void;
+  showOrder?: boolean;
+}) {
+  if (list.length === 0) return <EmptyNote>Sem faltas do estafeta.</EmptyNote>;
+  return (
+    <ul className="space-y-2 text-sm">
+      {list.map((shortfall) => (
+        <li key={shortfall.id} className="rounded-2xl border border-[var(--color-border)] px-3 py-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <WeightPill group="shortfall" code={shortfall.status} />
+            <span>
+              Faltam <strong>{money(shortfall.shortfallMzn)}</strong> de {money(shortfall.expectedAmountMzn)}
+            </span>
+            <span className="text-[var(--color-text-secondary)]">· estafeta {text(shortfall.courier)}</span>
+            {showOrder ? (
+              <span className="text-[var(--color-text-secondary)]">· encomenda {text(shortfall.orderCode ?? shortfall.orderId)}</span>
+            ) : null}
+          </div>
+          <p className="mt-1 text-[var(--color-text-secondary)]">
+            Registada por {text(shortfall.createdBy)} em {dateTime(shortfall.createdAt)}
+            {shortfall.resolvedBy ? ` · resolvida por ${shortfall.resolvedBy} em ${dateTime(shortfall.resolvedAt)}` : ""}
+            {shortfall.resolutionNote ? ` · ${shortfall.resolutionNote}` : ""}
+          </p>
+          {canResolve(shortfall) ? (
+            <div className="mt-2">
+              <button type="button" className={`${smallButton} min-h-11 px-4`} onClick={() => onResolve(shortfall)}>
+                Resolver falta
+              </button>
+            </div>
+          ) : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function FinanceSection({ view, actions }: { view: OrderView; actions: Actions }) {
   const finance = view.finance!;
   const position = finance.position;
   const direction = signedDifference(position.differenceMzn);
@@ -1052,8 +1386,19 @@ function FinanceSection({ view }: { view: OrderView }) {
           ))}
         </ul>
       )}
+      <h3 className="mt-6 text-sm font-semibold text-[var(--color-text-primary)]">Faltas do estafeta</h3>
+      <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
+        O cliente pagou o valor certo: uma falta do estafeta nunca é cobrada ao cliente nem descontada no pagamento do estafeta.
+      </p>
+      <div className="mt-2">
+        <ShortfallList
+          list={finance.courierShortfalls ?? []}
+          canResolve={(shortfall) => canResolveShortfall(view, shortfall)}
+          onResolve={actions.resolveShortfall}
+        />
+      </div>
       <div className="mt-4">
-        <AdminBanner message="Decisões e aprovações financeiras chegam numa fase seguinte. Aqui é só consulta." />
+        <AdminBanner message="Decisões de revisões e correcções chegam numa fase seguinte. Aqui é só consulta." />
       </div>
     </Section>
   );

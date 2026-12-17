@@ -21,7 +21,9 @@ export type WeightChargeStatus = "AWAITING_PAYMENT" | "PAYMENT_SUBMITTED" | "PAI
 export type WeightChargeItemType = "PACKAGE" | "MINIMUM_TOP_UP";
 export type WeightChargeOrigin = "FINANCE" | "CUSTOMER_REQUEST";
 export type WeightPaymentMethod = "BANK_TRANSFER" | "COUNTER" | "COURIER";
-export type WeightPaymentStatus = "SUBMITTED" | "CONFIRMED" | "REJECTED";
+export type WeightPaymentStatus = "SUBMITTED" | "CONFIRMED" | "REJECTED" | "VOIDED";
+export type WeightReceiptStatus = "PENDING_RECONCILIATION" | "RECONCILED" | "VOIDED";
+export type CourierShortfallStatus = "OPEN" | "RESOLVED";
 export type WaiverStatus = "PENDING" | "AUTHORIZED" | "REJECTED";
 export type ChargeRequestKind = "CREATE_CHARGE" | "CANCEL_CHARGE";
 export type ChargeRequestChannel = "CUSTOMER" | "COUNTER";
@@ -49,7 +51,9 @@ export type WeightOperation =
   | "HAND_OVER_PACKAGES"
   | "REQUEST_PAYMENT_WAIVER"
   | "REGISTER_CHARGE_REQUEST"
-  | "RECORD_COURIER_PAYMENT";
+  | "RECORD_COURIER_PAYMENT"
+  | "VOID_WEIGHT_PAYMENT"
+  | "RESOLVE_COURIER_SHORTFALL";
 
 /** OrderStatus do backend (conjunto grande, partilhado com as encomendas): mantido como texto. */
 export type OrderStatusCode = string;
@@ -121,7 +125,36 @@ export type WeightPaymentView = {
   reviewNote: string | null;
   /** null = não pode abrir comprovativos; false = não há ficheiro. */
   proofFileAvailable: boolean | null;
+  /** Fase 3.4 (só para quem revê pagamentos): anulação e estado do recibo. */
+  voidedBy?: string | null;
+  voidedAt?: string | null;
+  voidReason?: string | null;
+  /** Recibo activo do pagamento confirmado: só se anula enquanto está por reconciliar. */
+  receiptStatus?: WeightReceiptStatus | null;
+  /** O dinheiro está numa transferência do estafeta por confirmar (não se anula). */
+  inCourierHandover?: boolean | null;
 };
+
+/** Falta do estafeta (decisão 9): o cliente pagou o valor certo; nunca é dívida dele. */
+export type WeightShortfallView = {
+  id: number;
+  orderId: number;
+  orderCode: string | null;
+  receiptId: number;
+  courier: string;
+  expectedAmountMzn: Money;
+  receivedAmountMzn: Money;
+  shortfallMzn: Money;
+  status: CourierShortfallStatus;
+  createdBy: string;
+  createdAt: string | null;
+  resolvedBy: string | null;
+  resolvedAt: string | null;
+  resolutionNote: string | null;
+};
+
+/** Cobrança por pagar que o estafeta pode receber na porta (só para quem vê o valor a receber na entrega). */
+export type WeightDueChargeView = { chargeId: number; chargeNo: number; totalAmountMzn: Money };
 
 export type WeightPickupView = {
   id: number;
@@ -225,6 +258,7 @@ export type WeightFinanceView = {
   position: WeightSettlementPosition;
   reviews: WeightReviewView[];
   corrections: WeightCorrectionView[];
+  courierShortfalls?: WeightShortfallView[];
 };
 
 export type WeightAllowedOperation = { operation: WeightOperation; label: string; exceptional: boolean };
@@ -250,6 +284,8 @@ export type WeightOrderView = {
   requests: WeightRequestView[] | null;
   finance: WeightFinanceView | null;
   allowedOperations: WeightAllowedOperation[];
+  /** Fase 3.4: cobranças por pagar a receber na entrega (null = cargo sem acesso ao valor a receber). */
+  chargesDueOnDelivery?: WeightDueChargeView[] | null;
 };
 
 // ───────────────────────────── tarifas e ligações ─────────────────────────────
@@ -438,6 +474,16 @@ const STATUS: Record<string, Record<string, Meta>> = {
     SUBMITTED: { label: "Em análise", tone: "info" },
     CONFIRMED: { label: "Confirmado", tone: "success" },
     REJECTED: { label: "Rejeitado", tone: "danger" },
+    VOIDED: { label: "Anulado", tone: "neutral" },
+  },
+  receipt: {
+    PENDING_RECONCILIATION: { label: "Por reconciliar", tone: "warning" },
+    RECONCILED: { label: "Reconciliado", tone: "success" },
+    VOIDED: { label: "Anulado", tone: "neutral" },
+  },
+  shortfall: {
+    OPEN: { label: "Por resolver", tone: "warning" },
+    RESOLVED: { label: "Resolvida", tone: "success" },
   },
   waiver: {
     PENDING: { label: "Pendente", tone: "warning" },
@@ -501,6 +547,8 @@ const OPERATION_LABELS: Record<WeightOperation, string> = {
   REQUEST_PAYMENT_WAIVER: "Pedir a dispensa de pagamento de pacotes",
   REGISTER_CHARGE_REQUEST: "Registar ao balcão pedidos do cliente",
   RECORD_COURIER_PAYMENT: "Registar dinheiro recebido pelo estafeta",
+  VOID_WEIGHT_PAYMENT: "Anular pagamentos confirmados por engano",
+  RESOLVE_COURIER_SHORTFALL: "Resolver faltas de dinheiro do estafeta",
 };
 
 /** Etiqueta da operação; uma operação nova do backend usa o texto que o backend enviou. */
@@ -766,4 +814,128 @@ export function requestOutcomeMessage(result: Pick<WeightRequestResult, "kind" |
     return result.charge ? `Pedido registado: cobrança ${result.charge.chargeNo} criada pelo sistema.` : "Pedido registado.";
   }
   return "Pedido registado: cobrança cancelada automaticamente.";
+}
+
+// ───────────────────────────── fase 3.4: pagamentos, dinheiro do estafeta e faltas ─────────────────────────────
+// Regras do backend (WeightChargePaymentService / WeightCourierShortfallService); o painel só mostra o que faz sentido
+// e o backend volta a verificar tudo (cargo, separação de funções, estado, valor exacto).
+
+/** Motivo da rejeição (backend: mínimo 5); anulação, dinheiro do estafeta e resolução de faltas (mínimo 10). */
+export const REJECT_NOTE_MIN = 5;
+export const VOID_REASON_MIN = 10;
+export const COURIER_NOTE_MIN = 10;
+export const SHORTFALL_NOTE_MIN = 10;
+
+/** Cargos que vêem o dinheiro da equipa (TEAM_CASH no backend): só para decidir se a lista aparece. */
+export const WEIGHT_TEAM_CASH_ROLES = ["FINANCE_MANAGER", "DELIVERY_MANAGER", "ADMIN", "SUPER_ADMIN"] as const;
+
+/** Encomendas em entrega (o dinheiro do estafeta só se regista aqui; o backend confirma). */
+const IN_DELIVERY = new Set(["OUT_FOR_DELIVERY", "AWAITING_DELIVERY_PAYMENT"]);
+
+/** Confirmar transferência (Finanças) — JSON {receivedAmountMzn, note}. */
+export function weightConfirmPaymentPath(paymentId: string | number) {
+  return `${WEIGHT_API}/payments/${idOrThrow(paymentId)}/confirm`;
+}
+
+/** Rejeitar transferência (Finanças) — JSON {note}. */
+export function weightRejectPaymentPath(paymentId: string | number) {
+  return `${WEIGHT_API}/payments/${idOrThrow(paymentId)}/reject`;
+}
+
+/** Anular pagamento confirmado por engano (Finanças) — JSON {reason}. */
+export function weightVoidPaymentPath(paymentId: string | number) {
+  return `${WEIGHT_API}/payments/${idOrThrow(paymentId)}/void`;
+}
+
+/** Pagamento ao balcão (Finanças) — JSON {amountMzn, reference, note}. */
+export function weightCounterPaymentPath(chargeId: string | number) {
+  return `${WEIGHT_API}/charges/${idOrThrow(chargeId)}/counter-payments`;
+}
+
+/** Dinheiro recebido pelo estafeta (excepção, com motivo) — JSON {amountMzn, note}. */
+export function weightCourierPaymentPath(chargeId: string | number) {
+  return `${WEIGHT_API}/charges/${idOrThrow(chargeId)}/courier-payments`;
+}
+
+/** Lista das faltas do estafeta: por resolver (omissão) ou todas. */
+export function weightShortfallsPath(scope: "OPEN" | "ALL" = "OPEN") {
+  return `${WEIGHT_API}/courier-shortfalls${scope === "ALL" ? "/all" : ""}`;
+}
+
+/** Resolver uma falta do estafeta (Finanças) — JSON {note}. */
+export function weightResolveShortfallPath(shortfallId: string | number) {
+  return `${WEIGHT_API}/courier-shortfalls/${idOrThrow(shortfallId)}/resolve`;
+}
+
+export type WeightPaymentResult = {
+  paymentId: number;
+  chargeId: number;
+  method: WeightPaymentMethod;
+  status: WeightPaymentStatus;
+};
+
+export type WeightShortfallResult = { shortfallId: number; status: CourierShortfallStatus };
+
+/**
+ * Botões de um pagamento:
+ * - confirmar/rejeitar: transferência em análise e o cargo revê transferências;
+ * - anular: confirmado, recibo ainda por reconciliar e fora de uma transferência do estafeta (decisão 10).
+ */
+export function paymentActions(
+  view: Pick<WeightOrderView, "allowedOperations">,
+  payment: Pick<WeightPaymentView, "method" | "status" | "receiptStatus" | "inCourierHandover">,
+) {
+  const review = Boolean(allowedOperation(view, "REVIEW_TRANSFER"));
+  const pendingTransfer = payment.method === "BANK_TRANSFER" && payment.status === "SUBMITTED";
+  return {
+    confirm: review && pendingTransfer,
+    reject: review && pendingTransfer,
+    void:
+      Boolean(allowedOperation(view, "VOID_WEIGHT_PAYMENT")) &&
+      payment.status === "CONFIRMED" &&
+      payment.receiptStatus === "PENDING_RECONCILIATION" &&
+      payment.inCourierHandover !== true,
+  };
+}
+
+/** Pagamento ao balcão: Finanças e cobrança por pagar. */
+export function canRecordCounterPayment(
+  view: Pick<WeightOrderView, "allowedOperations">,
+  charge: Pick<WeightChargeView, "status">,
+) {
+  return Boolean(allowedOperation(view, "RECORD_COUNTER_PAYMENT")) && charge.status === "AWAITING_PAYMENT";
+}
+
+/** Cobranças a receber na porta: só com a encomenda em entrega (quando o estado é visível) e o cargo pode. */
+export function courierDueCharges(view: Pick<WeightOrderView, "allowedOperations" | "chargesDueOnDelivery" | "delivery">) {
+  if (!allowedOperation(view, "RECORD_COURIER_PAYMENT")) return [];
+  const status = view.delivery?.orderStatus ?? null;
+  if (status !== null && !IN_DELIVERY.has(status)) return [];
+  return view.chargesDueOnDelivery ?? [];
+}
+
+/** Valor recebido tem de ser exactamente o da cobrança (decisão 11). Devolve a mensagem de erro ou null. */
+export function exactAmountError(raw: string, expected: Money) {
+  const parsed = parseMoneyInput(raw);
+  if (parsed === null) return MONEY_INPUT_ERROR;
+  const want = toNumber(expected);
+  if (want === null || Math.round(Number(parsed) * 100) !== Math.round(want * 100)) {
+    // Mesmo formato do resto do painel (formatMoney): 850,00 MZN.
+    const label =
+      want === null
+        ? "o valor da cobrança"
+        : new Intl.NumberFormat("pt-PT", { style: "currency", currency: "MZN", maximumFractionDigits: 2 }).format(want);
+    return `O valor tem de ser exactamente ${label}. Um valor diferente não é aceite.`;
+  }
+  return null;
+}
+
+/** Resolver uma falta: Finanças e falta por resolver. */
+export function canResolveShortfall(
+  view: Pick<WeightOrderView, "allowedOperations"> | null,
+  shortfall: Pick<WeightShortfallView, "status">,
+  roleAllows = false,
+) {
+  const allowed = view ? Boolean(allowedOperation(view, "RESOLVE_COURIER_SHORTFALL")) : roleAllows;
+  return allowed && shortfall.status === "OPEN";
 }

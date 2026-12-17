@@ -6,7 +6,24 @@ import { resolveBillingBackendPath } from "../lib/admin/billing-proxy.ts";
 import { ROLE_ACCESS, ROUTE_ACCESS_RULES, getModuleForPath, hasModuleAccess } from "../lib/admin/roles.ts";
 import {
   CANCEL_REASON_MIN,
+  COURIER_NOTE_MIN,
   DECISION_NOTE_MIN,
+  REJECT_NOTE_MIN,
+  SHORTFALL_NOTE_MIN,
+  VOID_REASON_MIN,
+  WEIGHT_TEAM_CASH_ROLES,
+  canRecordCounterPayment,
+  canResolveShortfall,
+  courierDueCharges,
+  exactAmountError,
+  paymentActions,
+  weightConfirmPaymentPath,
+  weightCounterPaymentPath,
+  weightCourierPaymentPath,
+  weightRejectPaymentPath,
+  weightResolveShortfallPath,
+  weightShortfallsPath,
+  weightVoidPaymentPath,
   WEIGHT_REASON_MIN,
   allowedOperation,
   canDecideRequest,
@@ -55,13 +72,15 @@ const seg = (path) => path.split("/");
 
 // ───────────────────────────── proxy: lista fechada (GET de consulta + recepção de pacote) ─────────────────────────────
 
-test("proxy da cobranca por peso: so os cinco GET da fase 0", () => {
+test("proxy da cobranca por peso: so os GET aprovados (fase 0 e faltas do estafeta da 3.4)", () => {
   const allowed = [
     ["orders/42", "/admin/weight/orders/42"],
     ["rates", "/admin/weight/rates"],
     ["packages/7/scale-photo", "/admin/weight/packages/7/scale-photo"],
     ["photos/9/file", "/admin/weight/photos/9/file"],
     ["payments/3/proof", "/admin/weight/payments/3/proof"],
+    ["courier-shortfalls", "/admin/weight/courier-shortfalls"],
+    ["courier-shortfalls/all", "/admin/weight/courier-shortfalls/all"],
   ];
   for (const [path, backend] of allowed) {
     assert.equal(resolveWeightBackendPath("GET", seg(path)), backend, path);
@@ -76,7 +95,7 @@ test("proxy da cobranca por peso: so os cinco GET da fase 0", () => {
   }
 });
 
-test("proxy da cobranca por peso: so as escritas aprovadas (fase 2 e 3.1 a 3.3)", () => {
+test("proxy da cobranca por peso: so as escritas aprovadas (fase 2 e 3.1 a 3.4)", () => {
   const writes = [
     "orders/42/packages",
     "rates",
@@ -90,6 +109,12 @@ test("proxy da cobranca por peso: so as escritas aprovadas (fase 2 e 3.1 a 3.3)"
     "charge-requests/5/decision",
     "orders/42/charge-requests",
     "charges/9/cancel-requests",
+    "payments/3/confirm",
+    "payments/3/reject",
+    "payments/3/void",
+    "charges/9/counter-payments",
+    "charges/9/courier-payments",
+    "courier-shortfalls/4/resolve",
   ];
   for (const path of writes) {
     assert.equal(resolveWeightBackendPath("POST", seg(path)), `/admin/weight/${path}`, path);
@@ -122,6 +147,15 @@ test("proxy da cobranca por peso: so as escritas aprovadas (fase 2 e 3.1 a 3.3)"
     "charge-requests/5",
     "charge-requests/5/approve",
     "orders/42/waivers",
+    "payments/3",
+    "payments/3/proof",
+    "payments/3/delete",
+    "payments/abc/void",
+    "charges/9/payments/1",
+    "courier-shortfalls",
+    "courier-shortfalls/all",
+    "courier-shortfalls/4",
+    "courier-shortfalls/4/delete",
     "rates/1",
     "packages/7",
     "Orders/42/packages",
@@ -147,6 +181,10 @@ test("proxy da cobranca por peso: recusa caminhos, ids e segmentos fora da lista
     "photos/9",
     "payments/3",
     "payments/3/confirm",
+    "payments/3/void",
+    "courier-shortfalls/4",
+    "courier-shortfalls/4/resolve",
+    "courier-shortfalls/open",
     // Fase 3.0: as ligações temporárias antigas deixaram de existir.
     "packages/7/scale-photo-url",
     "photos/9/url",
@@ -355,6 +393,12 @@ test("modulo de peso: so as escritas aprovadas, sempre por billingWrite (chave d
   assert.doesNotMatch(view, /method:\s*"(POST|PUT|PATCH|DELETE)"|Idempotency-Key|adminApiFetch/);
   const writes = (view.match(/billingWrite(<[^>]*>)?\([^,]+/g) ?? []).sort();
   assert.deepEqual(writes, [
+    "billingWrite(weightConfirmPaymentPath(payment.id)",
+    "billingWrite(weightCounterPaymentPath(charge.id)",
+    "billingWrite(weightCourierPaymentPath(due.chargeId)",
+    "billingWrite(weightRejectPaymentPath(payment.id)",
+    "billingWrite(weightResolveShortfallPath(shortfall.id)",
+    "billingWrite(weightVoidPaymentPath(payment.id)",
     "billingWrite(weightCancelChargePath(charge.id)",
     "billingWrite(weightMinimumPath(view.orderId)",
     "billingWrite(weightReceptionPath(view.orderId",
@@ -366,7 +410,7 @@ test("modulo de peso: so as escritas aprovadas, sempre por billingWrite (chave d
     "billingWrite<WeightPackageReceived>(weightReceivePackagePath(orderId)",
     "billingWrite<WeightRequestResult>(weightCancelRequestPath(charge.id)",
     "billingWrite<WeightRequestResult>(weightChargeRequestPath(view.orderId)",
-  ]);
+  ].sort());
   assert.match(view, /billingWrite<WeightPackageReceived>\(weightReceivePackagePath\(orderId\), "POST", form\)/);
   // O codigo de levantamento e do cliente: o painel nunca o mostra.
   assert.doesNotMatch(read("components/admin/weight/weight-order-view.tsx"), /pickupCode/);
@@ -690,4 +734,107 @@ test("fase 3.3: no painel o cliente nunca indica valores (so pacotes) e a recusa
   assert.match(view, /onDone\(requestOutcomeMessage\(result\), result\.status === "REJECTED"\)/);
   assert.match(view, /tone=\{notice\.failed \? "error" : "success"\}/);
   assert.doesNotMatch(view, /amountMzn: values|totalAmountMzn: values/);
+});
+
+// ───────────────────────────── fase 3.4: pagamentos, dinheiro do estafeta e faltas ─────────────────────────────
+
+test("fase 3.4: caminhos dos pagamentos e faltas, so com ids validos e na lista do proxy", () => {
+  assert.equal(weightConfirmPaymentPath(3), "/api/admin/weight/payments/3/confirm");
+  assert.equal(weightRejectPaymentPath("3"), "/api/admin/weight/payments/3/reject");
+  assert.equal(weightVoidPaymentPath(3), "/api/admin/weight/payments/3/void");
+  assert.equal(weightCounterPaymentPath(9), "/api/admin/weight/charges/9/counter-payments");
+  assert.equal(weightCourierPaymentPath(9), "/api/admin/weight/charges/9/courier-payments");
+  assert.equal(weightResolveShortfallPath(4), "/api/admin/weight/courier-shortfalls/4/resolve");
+  assert.equal(weightShortfallsPath(), "/api/admin/weight/courier-shortfalls");
+  assert.equal(weightShortfallsPath("ALL"), "/api/admin/weight/courier-shortfalls/all");
+  const builders = [weightConfirmPaymentPath, weightRejectPaymentPath, weightVoidPaymentPath, weightCounterPaymentPath,
+    weightCourierPaymentPath, weightResolveShortfallPath];
+  for (const bad of ["abc", "../1", "-1", 0, 1.5, ""]) {
+    for (const build of builders) assert.throws(() => build(bad), /invalido/, String(bad));
+  }
+  for (const build of builders) {
+    const path = build(1).replace("/api/admin/weight/", "");
+    assert.ok(resolveWeightBackendPath("POST", seg(path)), path);
+    assert.equal(resolveWeightBackendPath("GET", seg(path)), null, path);
+  }
+  for (const scope of ["OPEN", "ALL"]) {
+    const path = weightShortfallsPath(scope).replace("/api/admin/weight/", "");
+    assert.ok(resolveWeightBackendPath("GET", seg(path)), path);
+    assert.equal(resolveWeightBackendPath("POST", seg(path)), null, path);
+  }
+  // Sem parâmetros de consulta: o BFF não os encaminha, por isso nenhum caminho os usa.
+  assert.doesNotMatch(read("lib/admin/weight-billing.ts"), /courier-shortfalls\?/);
+});
+
+test("fase 3.4: confirmar/rejeitar so transferencias em analise; anular so confirmados por reconciliar", () => {
+  const pay = (extra) => ({ method: "BANK_TRANSFER", status: "SUBMITTED", receiptStatus: null, inCourierHandover: null, ...extra });
+  const fin = OPS("REVIEW_TRANSFER", "VOID_WEIGHT_PAYMENT");
+  assert.deepEqual(paymentActions(fin, pay()), { confirm: true, reject: true, void: false });
+  assert.deepEqual(paymentActions(OPS(), pay()), { confirm: false, reject: false, void: false });
+  for (const status of ["CONFIRMED", "REJECTED", "VOIDED"]) {
+    const result = paymentActions(fin, pay({ status }));
+    assert.equal(result.confirm || result.reject, false, status);
+  }
+  // Balcão e estafeta nascem confirmados: nunca se "confirmam" de novo.
+  assert.equal(paymentActions(fin, pay({ method: "COUNTER" })).confirm, false);
+  const confirmed = pay({ method: "COUNTER", status: "CONFIRMED", receiptStatus: "PENDING_RECONCILIATION", inCourierHandover: false });
+  assert.equal(paymentActions(fin, confirmed).void, true);
+  assert.equal(paymentActions(OPS("REVIEW_TRANSFER"), confirmed).void, false, "sem a operacao de anular");
+  assert.equal(paymentActions(fin, { ...confirmed, receiptStatus: "RECONCILED" }).void, false, "reconciliado: so reembolso");
+  assert.equal(paymentActions(fin, { ...confirmed, inCourierHandover: true }).void, false, "em transferencia do estafeta");
+  assert.equal(paymentActions(fin, { ...confirmed, receiptStatus: null }).void, false, "sem estado do recibo");
+  assert.equal(REJECT_NOTE_MIN, 5);
+  assert.equal(VOID_REASON_MIN, 10);
+});
+
+test("fase 3.4: so o valor exacto da cobranca e aceite (decisao 11)", () => {
+  assert.equal(exactAmountError("850", "850.00"), null);
+  assert.equal(exactAmountError("850,00", 850), null);
+  assert.equal(exactAmountError(" 1 275.50 ", "1275.5"), null);
+  assert.match(exactAmountError("849.99", "850.00"), /exactamente 850,00\sMZN/);
+  assert.match(exactAmountError("900", "850.00"), /exactamente/);
+  assert.match(exactAmountError("", "850.00"), /MZN maior que zero/);
+  assert.match(exactAmountError("-1", "850.00"), /MZN maior que zero/);
+  assert.match(exactAmountError("850.001", "850.00"), /MZN maior que zero/);
+});
+
+test("fase 3.4: balcao so Financas e cobranca por pagar; estafeta so em entrega", () => {
+  assert.equal(canRecordCounterPayment(OPS("RECORD_COUNTER_PAYMENT"), { status: "AWAITING_PAYMENT" }), true);
+  assert.equal(canRecordCounterPayment(OPS(), { status: "AWAITING_PAYMENT" }), false);
+  for (const status of ["PAYMENT_SUBMITTED", "PAID", "CANCELLED"]) {
+    assert.equal(canRecordCounterPayment(OPS("RECORD_COUNTER_PAYMENT"), { status }), false, status);
+  }
+  const due = [{ chargeId: 9, chargeNo: 2, totalAmountMzn: 850 }];
+  const courier = (orderStatus, ops = OPS("RECORD_COURIER_PAYMENT")) => ({ ...ops, chargesDueOnDelivery: due, delivery: { orderStatus } });
+  assert.deepEqual(courierDueCharges(courier("OUT_FOR_DELIVERY")), due);
+  assert.deepEqual(courierDueCharges(courier("AWAITING_DELIVERY_PAYMENT")), due);
+  assert.deepEqual(courierDueCharges(courier("ARRIVED")), []);
+  assert.deepEqual(courierDueCharges(courier("OUT_FOR_DELIVERY", OPS())), []);
+  assert.deepEqual(courierDueCharges({ ...OPS("RECORD_COURIER_PAYMENT"), chargesDueOnDelivery: null, delivery: null }), []);
+  assert.equal(COURIER_NOTE_MIN, 10);
+});
+
+test("fase 3.4: faltas do estafeta - lista para quem ve o dinheiro da equipa, resolver so Financas", () => {
+  assert.deepEqual([...WEIGHT_TEAM_CASH_ROLES].sort(), ["ADMIN", "DELIVERY_MANAGER", "FINANCE_MANAGER", "SUPER_ADMIN"]);
+  assert.equal(canResolveShortfall(OPS("RESOLVE_COURIER_SHORTFALL"), { status: "OPEN" }), true);
+  assert.equal(canResolveShortfall(OPS("RESOLVE_COURIER_SHORTFALL"), { status: "RESOLVED" }), false);
+  assert.equal(canResolveShortfall(OPS(), { status: "OPEN" }), false);
+  assert.equal(canResolveShortfall(null, { status: "OPEN" }, true), true);
+  assert.equal(canResolveShortfall(null, { status: "OPEN" }, false), false);
+  assert.equal(SHORTFALL_NOTE_MIN, 10);
+  const overview = read("components/admin/weight/weight-overview-view.tsx");
+  assert.match(overview, /canPerform\(profile, WEIGHT_TEAM_CASH_ROLES\)/);
+  assert.match(overview, /canPerform\(profile, \["FINANCE_MANAGER", "SUPER_ADMIN"\]\)/);
+});
+
+test("fase 3.4: estados e etiquetas novas; valores enviados sempre validados", () => {
+  assert.equal(weightStatus("payment", "VOIDED").label, "Anulado");
+  assert.equal(weightStatus("receipt", "PENDING_RECONCILIATION").label, "Por reconciliar");
+  assert.equal(weightStatus("shortfall", "OPEN").label, "Por resolver");
+  assert.equal(operationLabel({ operation: "VOID_WEIGHT_PAYMENT", label: "x", exceptional: false }), "Anular pagamentos confirmados por engano");
+  assert.equal(operationLabel({ operation: "RESOLVE_COURIER_SHORTFALL", label: "x", exceptional: false }), "Resolver faltas de dinheiro do estafeta");
+  const view = read("components/admin/weight/weight-order-view.tsx");
+  assert.match(view, /receivedAmountMzn: parseMoneyInput\(values\.receivedAmount\)/);
+  assert.match(view, /amountMzn: parseMoneyInput\(values\.amount\)/);
+  assert.equal((view.match(/exactAmountError\(/g) ?? []).length, 3, "confirmar, balcao e estafeta validam o valor exacto");
 });

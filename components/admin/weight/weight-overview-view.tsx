@@ -4,17 +4,30 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
-import { EmptyNote, Fact, Section, dateTime, money, primaryButton, smallButton } from "@/components/admin/billing/ui";
+import { ActionDialog, EmptyNote, Fact, Section, dateTime, money, primaryButton, smallButton, type ActionRequest } from "@/components/admin/billing/ui";
 import { ActionError, AdminBanner } from "@/components/admin/feedback-state";
 import { WeightLoadError, WeightLoading, useWeightResource } from "@/components/admin/weight/weight-common";
+import { ShortfallList, resolveShortfallDialog } from "@/components/admin/weight/weight-order-view";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
-import { hasPermission } from "@/lib/admin/permissions";
-import { parseOrderIdInput, weightOrderPagePath, weightRatesPath, type WeightRatesView } from "@/lib/admin/weight-billing";
+import { canPerform, hasPermission } from "@/lib/admin/permissions";
+import {
+  WEIGHT_TEAM_CASH_ROLES,
+  canResolveShortfall,
+  parseOrderIdInput,
+  weightOrderPagePath,
+  weightRatesPath,
+  weightShortfallsPath,
+  type WeightRatesView,
+  type WeightShortfallView,
+} from "@/lib/admin/weight-billing";
 
 /** Visão geral do módulo (fase 1: abrir uma encomenda e ver a tarifa em vigor). */
 export function WeightOverviewView() {
   const { profile } = useAdminAuth();
   const canReadRates = hasPermission(profile, "weightRates");
+  // Só decide se a lista aparece; quem autoriza é o backend (TEAM_CASH; resolver: só Finanças e SUPER_ADMIN).
+  const canSeeShortfalls = canPerform(profile, WEIGHT_TEAM_CASH_ROLES);
+  const canResolve = canPerform(profile, ["FINANCE_MANAGER", "SUPER_ADMIN"]);
 
   return (
     <div className="space-y-6">
@@ -23,12 +36,13 @@ export function WeightOverviewView() {
           Cobrança por peso
         </h1>
         <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
-          Pacotes pesados à chegada a Maputo, cobranças por kg e pagamentos. Nesta fase o módulo é só de consulta.
+          Pacotes pesados à chegada a Maputo, cobranças por kg e pagamentos. As operações fazem-se no detalhe de cada encomenda.
         </p>
       </header>
 
       <OpenOrder />
       {canReadRates ? <CurrentRate /> : null}
+      {canSeeShortfalls ? <CourierShortfalls canResolve={canResolve} /> : null}
 
       <Section title="Filas de trabalho">
         <EmptyNote>
@@ -115,6 +129,52 @@ function CurrentRate() {
           <AdminBanner message="Ainda não há tarifa em vigor." />
         )
       ) : null}
+    </Section>
+  );
+}
+
+/** Faltas do estafeta por resolver (decisão 9). Nunca são dívida do cliente; as Finanças fecham-nas com uma nota. */
+function CourierShortfalls({ canResolve }: { canResolve: boolean }) {
+  const [scope, setScope] = useState<"OPEN" | "ALL">("OPEN");
+  const { data, error, loading, reload } = useWeightResource<WeightShortfallView[]>(weightShortfallsPath(scope));
+  const [dialog, setDialog] = useState<ActionRequest | null>(null);
+  const [notice, setNotice] = useState("");
+  return (
+    <Section
+      title="Faltas do estafeta"
+      description="Dinheiro de cobranças por peso que o estafeta entregou a menos. O cliente pagou o valor certo e não volta a ser cobrado; não há descontos no pagamento do estafeta."
+      action={
+        <button type="button" className={smallButton} onClick={() => setScope(scope === "OPEN" ? "ALL" : "OPEN")}>
+          {scope === "OPEN" ? "Ver todas" : "Ver só por resolver"}
+        </button>
+      }
+    >
+      {notice ? (
+        <div className="mb-3">
+          <AdminBanner message={notice} tone="success" />
+        </div>
+      ) : null}
+      {loading && !data ? <WeightLoading message="A obter as faltas do estafeta." /> : null}
+      {error && !data ? <WeightLoadError error={error} onRetry={reload} deniedMessage="O seu cargo não consulta o dinheiro da equipa." /> : null}
+      {data ? (
+        <ShortfallList
+          list={data}
+          showOrder
+          canResolve={(shortfall) => canResolveShortfall(null, shortfall, canResolve)}
+          onResolve={(shortfall) => {
+            setNotice("");
+            setDialog(resolveShortfallDialog(shortfall, () => setNotice("Falta do estafeta resolvida.")));
+          }}
+        />
+      ) : null}
+      <ActionDialog
+        request={dialog}
+        onClose={() => setDialog(null)}
+        onDone={() => {
+          setDialog(null);
+          reload();
+        }}
+      />
     </Section>
   );
 }
