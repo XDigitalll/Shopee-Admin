@@ -30,6 +30,9 @@ import { humanizeOrderStatus } from "@/lib/admin/format";
 import { hasPermission } from "@/lib/admin/permissions";
 import {
   CANCEL_REASON_MIN,
+  CORRECTION_REJECT_MIN,
+  SETTLEMENT_CHOICE_LABELS,
+  SETTLEMENT_NOTE_MIN,
   COURIER_NOTE_MIN,
   DECISION_NOTE_MIN,
   REJECT_NOTE_MIN,
@@ -51,6 +54,7 @@ import {
   chargeablePackages,
   courierDueCharges,
   exactAmountError,
+  financeReviewActions,
   formatKg,
   interventionMin,
   operationLabel,
@@ -65,6 +69,7 @@ import {
   requiredReason,
   scalePhotoError,
   selectedPackageIds,
+  settlementChoices,
   signedDifference,
   topUpDue,
   weightCancelChargePath,
@@ -88,12 +93,18 @@ import {
   weightWriteErrorMessage,
   waivablePackages,
   waiverActions,
+  weightApproveCorrectionPath,
   weightAuthorizeWaiverPath,
+  weightRejectCorrectionPath,
+  weightSettlementDecisionPath,
   weightRejectWaiverPath,
   weightRequestWaiverPath,
   type WeightChargeResult,
   type WeightChargeView,
   type WeightCorrectionResult,
+  type WeightCorrectionView,
+  type WeightReviewView,
+  type SettlementDecision,
   type WeightDueChargeView,
   type WeightOrderView as OrderView,
   type WeightPackageReceived,
@@ -684,6 +695,95 @@ function decideWaiverDialog(waiver: WeightWaiverView, authorize: boolean, except
   };
 }
 
+// ───────────────────────────── fase 3.5: correcções depois do pagamento e diferenças ─────────────────────────────
+
+/**
+ * As Finanças aprovam (o pacote passa ao novo peso; a cobrança paga fica como foi paga e, se a diferença da encomenda
+ * mudar, abre-se uma revisão) ou rejeitam (o pacote fica com o peso pago) a correcção de um pacote já pago.
+ */
+function reviewCorrectionDialog(correction: WeightCorrectionView, approve: boolean, exceptional: boolean, onDone: () => void): ActionRequest {
+  const min = approve ? interventionMin(exceptional) : interventionMin(exceptional, CORRECTION_REJECT_MIN);
+  const label = approve ? (exceptional ? "Motivo da intervenção" : "Nota (opcional)") : "Motivo da rejeição";
+  return {
+    title: approve ? "Aprovar a correcção de peso" : "Rejeitar a correcção de peso",
+    message: [
+      `Pacote ${correction.packageNo !== null ? `#${correction.packageNo}` : "--"}: ${formatKg(correction.oldWeightKg)} → ${formatKg(correction.newWeightKg)} (diferença do pacote ${money(correction.differenceMzn)}).`,
+      approve
+        ? "O pacote passa ao novo peso. O que já foi pago não muda: se a diferença da encomenda mudar, abre-se uma revisão para as Finanças decidirem."
+        : "O pacote fica com o peso que foi pago.",
+      "Quem pediu a correcção não a pode tratar.",
+      exceptional ? "Como SUPER_ADMIN, indique o motivo da intervenção." : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+    confirmLabel: approve ? "Aprovar correcção" : "Rejeitar correcção",
+    danger: !approve,
+    fields: [
+      {
+        name: "note",
+        label,
+        kind: "textarea",
+        required: min > 0,
+        maxLength: 1000,
+        hint: min > 0 ? `Mínimo ${min} caracteres. Fica na auditoria.` : "Fica na auditoria.",
+      },
+    ],
+    submit: async (values) => {
+      let note: string | undefined;
+      if (min > 0) {
+        const checked = requiredReason(values.note, approve ? `Indique o motivo da intervenção (mínimo ${min} caracteres).` : `Indique o motivo da rejeição (mínimo ${min} caracteres).`, min);
+        if (checked.error) throw new Error(checked.error);
+        note = checked.value;
+      } else {
+        note = String(values.note ?? "").trim() || undefined;
+      }
+      try {
+        await billingWrite((approve ? weightApproveCorrectionPath : weightRejectCorrectionPath)(correction.id), "POST", note ? { note } : {});
+        onDone();
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível guardar a decisão sobre a correcção."));
+      }
+    },
+  };
+}
+
+/**
+ * As Finanças decidem a diferença: cobrar ou devolver ao cliente (fica por executar), ou a ShopeeMz assume. Só as
+ * escolhas válidas para o sentido da diferença; quem a causou não decide.
+ */
+function decideSettlementDialog(review: WeightReviewView, exceptional: boolean, onDone: (decision: SettlementDecision) => void): ActionRequest {
+  const choices = settlementChoices(review.differenceMzn);
+  const direction = signedDifference(review.differenceMzn);
+  return {
+    title: "Decidir a diferença",
+    message: [
+      `Diferença de ${money(review.differenceMzn)}${direction === "positive" ? ": o cliente pagou a menos" : direction === "negative" ? ": o cliente pagou a mais" : ""}.`,
+      "Nada é cobrado nem devolvido agora: o reembolso ou a cobrança adicional ficam por executar numa fase seguinte.",
+      "Quem causou a diferença não a pode decidir.",
+      exceptional ? "Como SUPER_ADMIN, a justificação serve de motivo da intervenção." : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+    confirmLabel: "Guardar decisão",
+    fields: [
+      { name: "decision", label: "Decisão", kind: "select", required: true, options: choices.map((value) => ({ value, label: SETTLEMENT_CHOICE_LABELS[value] })) },
+      { name: "note", label: "Justificação", kind: "textarea", required: true, maxLength: 1000, hint: `Mínimo ${SETTLEMENT_NOTE_MIN} caracteres. Fica na auditoria.` },
+    ],
+    submit: async (values) => {
+      const decision = choices.find((value) => value === values.decision);
+      if (!decision) throw new Error("Escolha a decisão.");
+      const note = requiredReason(values.note, `Justifique a decisão (mínimo ${SETTLEMENT_NOTE_MIN} caracteres).`, SETTLEMENT_NOTE_MIN);
+      if (note.error) throw new Error(note.error);
+      try {
+        await billingWrite(weightSettlementDecisionPath(review.id), "POST", { decision, note: note.value });
+        onDone(decision);
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível guardar a decisão."));
+      }
+    },
+  };
+}
+
 /** Acções da página (abrem o diálogo; o resultado aparece numa mensagem e a vista volta a ser consultada). */
 type Actions = {
   receive: () => void;
@@ -705,6 +805,8 @@ type Actions = {
   resolveShortfall: (shortfall: WeightShortfallView) => void;
   requestWaiver: () => void;
   decideWaiver: (waiver: WeightWaiverView, authorize: boolean) => void;
+  reviewCorrection: (correction: WeightCorrectionView, approve: boolean) => void;
+  decideSettlement: (review: WeightReviewView) => void;
   /** Email de quem está ligado: esconde a decisão a quem pediu (o backend recusa sempre). */
   me: string | null;
 };
@@ -803,6 +905,26 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
             setNotice(authorize ? "Dispensa autorizada: os pacotes não voltam a ser cobrados." : "Dispensa rejeitada: os pacotes continuam por cobrar."),
           ),
         ),
+      reviewCorrection: (correction, approve) =>
+        open(
+          reviewCorrectionDialog(correction, approve, Boolean(allowedOperation(view, "REVIEW_WEIGHT_CORRECTION")?.exceptional), () =>
+            setNotice(
+              approve
+                ? `Correcção do pacote #${correction.packageNo ?? "--"} aprovada. Se a diferença da encomenda mudou, a revisão aparece em «Finanças».`
+                : `Correcção do pacote #${correction.packageNo ?? "--"} rejeitada: o pacote fica com o peso pago.`,
+            ),
+          ),
+        ),
+      decideSettlement: (review) =>
+        open(
+          decideSettlementDialog(review, Boolean(allowedOperation(view, "DECIDE_SETTLEMENT")?.exceptional), (decision) =>
+            setNotice(
+              decision === "ABSORB"
+                ? "Diferença decidida: a ShopeeMz assume."
+                : `Diferença decidida: ${decision === "REFUND" ? "devolver ao cliente" : "cobrar ao cliente"} (fica por executar).`,
+            ),
+          ),
+        ),
       me: profile?.email ?? null,
     };
   }
@@ -816,7 +938,7 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
             Cobrança por peso {data?.orderCode ? `· ${data.orderCode}` : `· encomenda ${orderId}`}
           </h1>
           <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
-            Pacotes, recepção, taxa mínima, cobranças, pagamentos e dispensas. Os levantamentos chegam numa próxima fase.
+            Pacotes, recepção, taxa mínima, cobranças, pagamentos, dispensas e diferenças. Os levantamentos chegam numa próxima fase.
           </p>
         </div>
       </header>
@@ -1470,6 +1592,7 @@ function FinanceSection({ view, actions }: { view: OrderView; actions: Actions }
   const finance = view.finance!;
   const position = finance.position;
   const direction = signedDifference(position.differenceMzn);
+  const allowed = financeReviewActions(view, actions.me);
   return (
     <Section title="Finanças (interno)" description="Posição da encomenda, revisões de diferenças e correcções de peso.">
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -1506,6 +1629,13 @@ function FinanceSection({ view, actions }: { view: OrderView; actions: Actions }
                 {review.decidedBy ? ` · decidida por ${review.decidedBy} em ${dateTime(review.decidedAt)}` : ""}
                 {review.decisionNote ? ` · ${review.decisionNote}` : ""}
               </p>
+              {allowed.decideReview(review) ? (
+                <div className="mt-2 flex flex-wrap gap-2 border-t border-[var(--color-border)] pt-2">
+                  <button type="button" className={`${primaryButton} min-h-11 px-4 text-sm`} onClick={() => actions.decideSettlement(review)}>
+                    Decidir diferença
+                  </button>
+                </div>
+              ) : null}
             </li>
           ))}
         </ul>
@@ -1535,6 +1665,20 @@ function FinanceSection({ view, actions }: { view: OrderView; actions: Actions }
                 {correction.reviewedBy ? ` · revista por ${correction.reviewedBy}` : ""}
                 {correction.reviewNote ? ` · ${correction.reviewNote}` : ""}
               </p>
+              {allowed.reviewCorrection(correction) ? (
+                <div className="mt-2 flex flex-wrap gap-2 border-t border-[var(--color-border)] pt-2">
+                  <button type="button" className={`${primaryButton} min-h-11 px-4 text-sm`} onClick={() => actions.reviewCorrection(correction, true)}>
+                    Aprovar correcção
+                  </button>
+                  <button
+                    type="button"
+                    className={`${smallButton} min-h-11 px-4 text-[var(--color-danger)]`}
+                    onClick={() => actions.reviewCorrection(correction, false)}
+                  >
+                    Rejeitar correcção
+                  </button>
+                </div>
+              ) : null}
             </li>
           ))}
         </ul>
@@ -1551,7 +1695,7 @@ function FinanceSection({ view, actions }: { view: OrderView; actions: Actions }
         />
       </div>
       <div className="mt-4">
-        <AdminBanner message="Decisões de revisões e correcções chegam numa fase seguinte. Aqui é só consulta." />
+        <AdminBanner message="Uma diferença decidida como reembolso ou cobrança adicional fica por executar: a execução chega numa fase seguinte." />
       </div>
     </Section>
   );

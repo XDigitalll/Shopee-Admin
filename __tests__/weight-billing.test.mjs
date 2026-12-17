@@ -28,6 +28,17 @@ import {
   WAIVER_NOTE_MIN,
   WEIGHT_WAIVER_READERS,
   interventionMin,
+  CORRECTION_REJECT_MIN,
+  SETTLEMENT_CHOICE_LABELS,
+  SETTLEMENT_NOTE_MIN,
+  WEIGHT_FINANCE_QUEUE_READERS,
+  financeReviewActions,
+  settlementChoices,
+  weightApproveCorrectionPath,
+  weightPendingCorrectionsPath,
+  weightPendingReviewsPath,
+  weightRejectCorrectionPath,
+  weightSettlementDecisionPath,
   waivablePackages,
   waiverActions,
   weightAuthorizeWaiverPath,
@@ -92,6 +103,8 @@ test("proxy da cobranca por peso: so os GET aprovados (fase 0 e faltas do estafe
     ["courier-shortfalls", "/admin/weight/courier-shortfalls"],
     ["courier-shortfalls/all", "/admin/weight/courier-shortfalls/all"],
     ["waivers/pending", "/admin/weight/waivers/pending"],
+    ["corrections/pending", "/admin/weight/corrections/pending"],
+    ["settlement-reviews/pending", "/admin/weight/settlement-reviews/pending"],
   ];
   for (const [path, backend] of allowed) {
     assert.equal(resolveWeightBackendPath("GET", seg(path)), backend, path);
@@ -129,6 +142,9 @@ test("proxy da cobranca por peso: so as escritas aprovadas (fase 2 e 3.1 a 3.4)"
     "orders/42/waivers",
     "waivers/8/authorize",
     "waivers/8/reject",
+    "corrections/6/approve",
+    "corrections/6/reject",
+    "settlement-reviews/2/decision",
   ];
   for (const path of writes) {
     assert.equal(resolveWeightBackendPath("POST", seg(path)), `/admin/weight/${path}`, path);
@@ -167,6 +183,14 @@ test("proxy da cobranca por peso: so as escritas aprovadas (fase 2 e 3.1 a 3.4)"
     "waivers/8/decision",
     "waivers/abc/reject",
     "waivers/pending",
+    "corrections/pending",
+    "corrections/6",
+    "corrections/6/decision",
+    "corrections/abc/approve",
+    "settlement-reviews/pending",
+    "settlement-reviews/2",
+    "settlement-reviews/2/approve",
+    "settlement-reviews/abc/decision",
     "payments/3",
     "payments/3/proof",
     "payments/3/delete",
@@ -437,6 +461,8 @@ test("modulo de peso: so as escritas aprovadas, sempre por billingWrite (chave d
     "billingWrite<WeightRequestResult>(weightChargeRequestPath(view.orderId)",
     "billingWrite<WeightWaiverResult>(weightRequestWaiverPath(view.orderId)",
     "billingWrite((authorize ? weightAuthorizeWaiverPath : weightRejectWaiverPath)(waiver.id)",
+    "billingWrite((approve ? weightApproveCorrectionPath : weightRejectCorrectionPath)(correction.id)",
+    "billingWrite(weightSettlementDecisionPath(review.id)",
   ].sort());
   assert.match(view, /billingWrite<WeightPackageReceived>\(weightReceivePackagePath\(orderId\), "POST", form\)/);
   // O codigo de levantamento e do cliente: o painel nunca o mostra.
@@ -927,4 +953,76 @@ test("fase 3.6: o SUPER_ADMIN indica sempre o motivo nas operacoes das Financas 
   const overview = read("components/admin/weight/weight-overview-view.tsx");
   assert.match(overview, /canPerform\(profile, WEIGHT_WAIVER_READERS\)/);
   assert.match(overview, /useWeightResource<WeightPendingWaiverView\[\]>\(weightPendingWaiversPath\)/);
+});
+
+// ───────────────────────────── fase 3.5: correcções depois do pagamento e diferenças ─────────────────────────────
+
+test("fase 3.5: caminhos das correccoes e diferencas, so com ids validos e na lista do proxy", () => {
+  assert.equal(weightApproveCorrectionPath(6), "/api/admin/weight/corrections/6/approve");
+  assert.equal(weightRejectCorrectionPath("6"), "/api/admin/weight/corrections/6/reject");
+  assert.equal(weightSettlementDecisionPath(2), "/api/admin/weight/settlement-reviews/2/decision");
+  assert.equal(weightPendingCorrectionsPath, "/api/admin/weight/corrections/pending");
+  assert.equal(weightPendingReviewsPath, "/api/admin/weight/settlement-reviews/pending");
+  const builders = [weightApproveCorrectionPath, weightRejectCorrectionPath, weightSettlementDecisionPath];
+  for (const bad of ["abc", "../1", "-1", 0, 1.5, ""]) {
+    for (const build of builders) assert.throws(() => build(bad), /invalido/, String(bad));
+  }
+  for (const build of builders) {
+    const path = build(1).replace("/api/admin/weight/", "");
+    assert.ok(resolveWeightBackendPath("POST", seg(path)), path);
+    assert.equal(resolveWeightBackendPath("GET", seg(path)), null, path);
+  }
+  for (const path of ["corrections/pending", "settlement-reviews/pending"]) {
+    assert.ok(resolveWeightBackendPath("GET", seg(path)), path);
+    assert.equal(resolveWeightBackendPath("POST", seg(path)), null, path);
+  }
+});
+
+test("fase 3.5: so as escolhas validas para o sentido da diferenca (o backend recusa as outras)", () => {
+  assert.deepEqual(settlementChoices("850.00"), ["EXTRA_CHARGE", "ABSORB"]);
+  assert.deepEqual(settlementChoices(-850), ["REFUND", "ABSORB"]);
+  assert.deepEqual(settlementChoices("0.00"), ["ABSORB"]);
+  // Decisão 17: a absorção existe sempre, sem limite de valor.
+  assert.deepEqual(settlementChoices("999999999.99"), ["EXTRA_CHARGE", "ABSORB"]);
+  assert.deepEqual(Object.keys(SETTLEMENT_CHOICE_LABELS).sort(), ["ABSORB", "EXTRA_CHARGE", "REFUND"]);
+  assert.equal(SETTLEMENT_NOTE_MIN, 10);
+  assert.equal(CORRECTION_REJECT_MIN, 5);
+});
+
+test("fase 3.5: tratar correccoes e decidir diferencas so Financas, pendentes e nunca quem pediu ou causou", () => {
+  const fin = financeReviewActions(OPS("REVIEW_WEIGHT_CORRECTION", "DECIDE_SETTLEMENT"), "fin@test");
+  assert.equal(fin.reviewCorrection({ status: "PENDING_APPROVAL", requestedBy: "om@test" }), true);
+  assert.equal(fin.reviewCorrection({ status: "APPROVED", requestedBy: "om@test" }), false);
+  assert.equal(fin.reviewCorrection({ status: "REJECTED", requestedBy: "om@test" }), false);
+  assert.equal(fin.decideReview({ status: "PENDING", triggeredBy: "om@test" }), true);
+  assert.equal(fin.decideReview({ status: "DECIDED", triggeredBy: "om@test" }), false);
+  assert.equal(fin.decideReview({ status: "SUPERSEDED", triggeredBy: "om@test" }), false);
+  // Quem pediu a correcção ou causou a diferença nunca a trata (o backend recusa sempre).
+  const self = financeReviewActions(OPS("REVIEW_WEIGHT_CORRECTION", "DECIDE_SETTLEMENT"), " SA@Test ");
+  assert.equal(self.reviewCorrection({ status: "PENDING_APPROVAL", requestedBy: "sa@test" }), false);
+  assert.equal(self.decideReview({ status: "PENDING", triggeredBy: "sa@test" }), false);
+  // Decisão 16: quem aprovou a correcção pode decidir a diferença (só conta quem a causou).
+  assert.equal(fin.decideReview({ status: "PENDING", triggeredBy: "om@test", decidedBy: null }), true);
+  // Sem a operação (ADMIN, operação): nada.
+  const admin = financeReviewActions(OPS(), "admin@test");
+  assert.equal(admin.reviewCorrection({ status: "PENDING_APPROVAL", requestedBy: "om@test" }), false);
+  assert.equal(admin.decideReview({ status: "PENDING", triggeredBy: "om@test" }), false);
+  const sa = financeReviewActions({ allowedOperations: [{ operation: "REVIEW_WEIGHT_CORRECTION", label: "x", exceptional: true },
+    { operation: "DECIDE_SETTLEMENT", label: "y", exceptional: true }] }, "sa@test");
+  assert.equal(sa.correctionExceptional, true);
+  assert.equal(sa.settlementExceptional, true);
+  assert.deepEqual([...WEIGHT_FINANCE_QUEUE_READERS].sort(), ["ADMIN", "FINANCE_MANAGER", "SUPER_ADMIN"]);
+});
+
+test("fase 3.5: dialogos e filas no painel (motivo do SUPER_ADMIN, nada executado, so leitura na visao geral)", () => {
+  const view = read("components/admin/weight/weight-order-view.tsx");
+  assert.match(view, /reviewCorrectionDialog\(correction, approve, Boolean\(allowedOperation\(view, "REVIEW_WEIGHT_CORRECTION"\)\?\.exceptional\)/);
+  assert.match(view, /decideSettlementDialog\(review, Boolean\(allowedOperation\(view, "DECIDE_SETTLEMENT"\)\?\.exceptional\)/);
+  assert.match(view, /interventionMin\(exceptional, CORRECTION_REJECT_MIN\)/);
+  assert.match(view, /\{ decision, note: note\.value \}/);
+  assert.doesNotMatch(view, /Decisões de revisões e correcções chegam numa fase seguinte/);
+  const overview = read("components/admin/weight/weight-overview-view.tsx");
+  assert.match(overview, /canPerform\(profile, WEIGHT_FINANCE_QUEUE_READERS\)/);
+  assert.match(overview, /useWeightResource<WeightPendingCorrectionView\[\]>\(weightPendingCorrectionsPath\)/);
+  assert.match(overview, /useWeightResource<WeightPendingReviewView\[\]>\(weightPendingReviewsPath\)/);
 });

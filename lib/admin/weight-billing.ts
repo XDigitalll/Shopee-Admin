@@ -1008,3 +1008,109 @@ export function waiverActions(view: Pick<WeightOrderView, "allowedOperations" | 
       Boolean(decide) && waiver.status === "PENDING" && (mine === "" || (waiver.requestedBy ?? "").trim().toLowerCase() !== mine),
   };
 }
+
+// ───────────────────────────── fase 3.5: correcções depois do pagamento e diferenças ─────────────────────────────
+// Regras do backend (OrderPackageService.approveCorrection/rejectCorrection, WeightSettlementService.decide): as Finanças
+// aprovam ou rejeitam a correcção de um pacote já pago (quem pediu nunca); a diferença líquida da encomenda é decidida
+// pelas Finanças — reembolso, cobrança adicional ou absorção — e quem a causou nunca decide. Quem aprovou a correcção
+// pode decidir a diferença (decisão 16); a absorção não tem limite (decisão 17). O reembolso e a cobrança adicional
+// ficam «por executar» até à fase 3.8. O painel só ajuda a preencher; o backend volta a verificar tudo.
+
+/** Rejeitar uma correcção: motivo de 5 ou mais (10 para o SUPER_ADMIN). */
+export const CORRECTION_REJECT_MIN = 5;
+/** Justificação da decisão de uma diferença. */
+export const SETTLEMENT_NOTE_MIN = 10;
+
+/** Quem vê a parte interna das Finanças (INTERNAL_FINANCE no backend): decide se as filas aparecem na visão geral. */
+export const WEIGHT_FINANCE_QUEUE_READERS = ["FINANCE_MANAGER", "ADMIN", "SUPER_ADMIN"] as const;
+
+/** Aprovar a correcção de peso de um pacote já pago (Finanças) — JSON {note?}. */
+export function weightApproveCorrectionPath(correctionId: string | number) {
+  return `${WEIGHT_API}/corrections/${idOrThrow(correctionId)}/approve`;
+}
+
+/** Rejeitar a correcção (Finanças) — JSON {note}. */
+export function weightRejectCorrectionPath(correctionId: string | number) {
+  return `${WEIGHT_API}/corrections/${idOrThrow(correctionId)}/reject`;
+}
+
+/** Decidir uma diferença (Finanças) — JSON {decision, note}. */
+export function weightSettlementDecisionPath(reviewId: string | number) {
+  return `${WEIGHT_API}/settlement-reviews/${idOrThrow(reviewId)}/decision`;
+}
+
+/** Filas das Finanças (todas as encomendas). */
+export const weightPendingCorrectionsPath = `${WEIGHT_API}/corrections/pending`;
+export const weightPendingReviewsPath = `${WEIGHT_API}/settlement-reviews/pending`;
+
+export type WeightCorrectionReviewResult = { correctionId: number; packageId: number; status: WeightCorrectionStatus };
+export type WeightSettlementResult = {
+  reviewId: number;
+  status: SettlementReviewStatus;
+  decision: SettlementDecision | null;
+  differenceMzn: Money;
+};
+
+export type WeightPendingCorrectionView = {
+  id: number;
+  orderId: number;
+  orderCode: string | null;
+  packageNo: number | null;
+  oldWeightKg: Money;
+  newWeightKg: Money;
+  differenceMzn: Money;
+  reason: string | null;
+  requestedBy: string | null;
+  requestedAt: string | null;
+};
+
+export type WeightPendingReviewView = {
+  id: number;
+  orderId: number;
+  orderCode: string | null;
+  differenceMzn: Money;
+  triggerReason: string | null;
+  triggeredBy: string | null;
+  createdAt: string | null;
+};
+
+/** Texto das escolhas da diferença, como aparecem na janela e na auditoria. */
+export const SETTLEMENT_CHOICE_LABELS: Record<SettlementDecision, string> = {
+  EXTRA_CHARGE: "Cobrar a diferença ao cliente",
+  REFUND: "Devolver a diferença ao cliente",
+  ABSORB: "A ShopeeMz assume a diferença",
+};
+
+/**
+ * Escolhas válidas para uma diferença (o backend recusa as outras): o cliente pagou a menos (positivo) → cobrar ou
+ * absorver; pagou a mais (negativo) → devolver ou absorver.
+ */
+export function settlementChoices(differenceMzn: Money): SettlementDecision[] {
+  const direction = signedDifference(differenceMzn);
+  if (direction === "positive") return ["EXTRA_CHARGE", "ABSORB"];
+  if (direction === "negative") return ["REFUND", "ABSORB"];
+  return ["ABSORB"];
+}
+
+function samePerson(a: string | null | undefined, me: string | null) {
+  const mine = (me ?? "").trim().toLowerCase();
+  return mine !== "" && (a ?? "").trim().toLowerCase() === mine;
+}
+
+/**
+ * Botões da parte interna das Finanças:
+ * - tratar correcção: Finanças (ou SUPER_ADMIN, excepcional), correcção pendente e não foi a mesma pessoa a pedir;
+ * - decidir diferença: Finanças (ou SUPER_ADMIN, excepcional), revisão pendente e não foi a mesma pessoa a causar.
+ */
+export function financeReviewActions(view: Pick<WeightOrderView, "allowedOperations">, me: string | null) {
+  const correction = allowedOperation(view, "REVIEW_WEIGHT_CORRECTION");
+  const settlement = allowedOperation(view, "DECIDE_SETTLEMENT");
+  return {
+    correctionExceptional: Boolean(correction?.exceptional),
+    settlementExceptional: Boolean(settlement?.exceptional),
+    reviewCorrection: (item: Pick<WeightCorrectionView, "status" | "requestedBy">) =>
+      Boolean(correction) && item.status === "PENDING_APPROVAL" && !samePerson(item.requestedBy, me),
+    decideReview: (item: Pick<WeightReviewView, "status" | "triggeredBy">) =>
+      Boolean(settlement) && item.status === "PENDING" && !samePerson(item.triggeredBy, me),
+  };
+}

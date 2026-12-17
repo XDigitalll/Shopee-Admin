@@ -11,14 +11,21 @@ import { ShortfallList, resolveShortfallDialog } from "@/components/admin/weight
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { canPerform, hasPermission } from "@/lib/admin/permissions";
 import {
+  WEIGHT_FINANCE_QUEUE_READERS,
   WEIGHT_TEAM_CASH_ROLES,
   WEIGHT_WAIVER_READERS,
   canResolveShortfall,
+  formatKg,
+  signedDifference,
   parseOrderIdInput,
   weightOrderPagePath,
+  weightPendingCorrectionsPath,
+  weightPendingReviewsPath,
   weightPendingWaiversPath,
   weightRatesPath,
   weightShortfallsPath,
+  type WeightPendingCorrectionView,
+  type WeightPendingReviewView,
   type WeightPendingWaiverView,
   type WeightRatesView,
   type WeightShortfallView,
@@ -33,6 +40,8 @@ export function WeightOverviewView() {
   const canResolve = canPerform(profile, ["FINANCE_MANAGER", "SUPER_ADMIN"]);
   // Fila das dispensas: quem vê dispensas (WAIVER_STATUS); decide-se no detalhe da encomenda.
   const canSeeWaivers = canPerform(profile, WEIGHT_WAIVER_READERS);
+  // Filas das Finanças (decisão 18): quem vê a parte interna das Finanças (INTERNAL_FINANCE); decide-se na encomenda.
+  const canSeeFinanceQueues = canPerform(profile, WEIGHT_FINANCE_QUEUE_READERS);
 
   return (
     <div className="space-y-6">
@@ -48,11 +57,13 @@ export function WeightOverviewView() {
       <OpenOrder />
       {canReadRates ? <CurrentRate /> : null}
       {canSeeWaivers ? <PendingWaivers /> : null}
+      {canSeeFinanceQueues ? <PendingCorrections /> : null}
+      {canSeeFinanceQueues ? <PendingReviews /> : null}
       {canSeeShortfalls ? <CourierShortfalls canResolve={canResolve} /> : null}
 
       <Section title="Filas de trabalho">
         <EmptyNote>
-          As listas de pacotes por receber, cobranças por pagar e pedidos à espera das Finanças chegam numa fase seguinte.
+          As listas de pacotes por receber e de cobranças por pagar chegam numa fase seguinte.
         </EmptyNote>
       </Section>
     </div>
@@ -137,6 +148,79 @@ function PendingWaivers() {
                 </p>
               </li>
             ))}
+          </ul>
+        )
+      ) : null}
+    </Section>
+  );
+}
+
+/** Correcções de peso de pacotes já pagos à espera das Finanças, de todas as encomendas (só leitura). */
+function PendingCorrections() {
+  const { data, error, loading, reload } = useWeightResource<WeightPendingCorrectionView[]>(weightPendingCorrectionsPath);
+  return (
+    <Section title="Correcções de peso à espera das Finanças" description="Pacotes já pagos com um novo peso por aprovar. Abra a encomenda para aprovar ou rejeitar.">
+      {loading && !data ? <WeightLoading message="A obter as correcções pendentes." /> : null}
+      {error && !data ? <WeightLoadError error={error} onRetry={reload} deniedMessage="O seu cargo não consulta as correcções de peso." /> : null}
+      {data ? (
+        data.length === 0 ? (
+          <EmptyNote>Não há correcções à espera das Finanças.</EmptyNote>
+        ) : (
+          <ul className="space-y-2 text-sm">
+            {data.map((correction) => (
+              <li key={correction.id} className="rounded-2xl border border-[var(--color-border)] px-3 py-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="min-w-0 break-words">
+                    Encomenda <strong>{correction.orderCode ?? correction.orderId}</strong> · pacote #{correction.packageNo ?? "--"} ·{" "}
+                    {formatKg(correction.oldWeightKg)} → {formatKg(correction.newWeightKg)} · <strong>{money(correction.differenceMzn)}</strong>
+                  </span>
+                  <Link href={weightOrderPagePath(correction.orderId)} className={`${smallButton} min-h-11 px-4`}>
+                    Abrir encomenda
+                  </Link>
+                </div>
+                <p className="mt-1 break-words text-[var(--color-text-secondary)]">
+                  Pedida por {correction.requestedBy ?? "--"} em {dateTime(correction.requestedAt)} · {correction.reason ?? ""}
+                </p>
+              </li>
+            ))}
+          </ul>
+        )
+      ) : null}
+    </Section>
+  );
+}
+
+/** Diferenças sobre valores já pagos à espera de decisão das Finanças, de todas as encomendas (só leitura). */
+function PendingReviews() {
+  const { data, error, loading, reload } = useWeightResource<WeightPendingReviewView[]>(weightPendingReviewsPath);
+  return (
+    <Section title="Diferenças por decidir" description="Diferenças sobre valores já pagos: as Finanças decidem cobrar, devolver ou assumir. Abra a encomenda para decidir.">
+      {loading && !data ? <WeightLoading message="A obter as diferenças por decidir." /> : null}
+      {error && !data ? <WeightLoadError error={error} onRetry={reload} deniedMessage="O seu cargo não consulta as diferenças." /> : null}
+      {data ? (
+        data.length === 0 ? (
+          <EmptyNote>Não há diferenças por decidir.</EmptyNote>
+        ) : (
+          <ul className="space-y-2 text-sm">
+            {data.map((review) => {
+              const direction = signedDifference(review.differenceMzn);
+              return (
+                <li key={review.id} className="rounded-2xl border border-[var(--color-border)] px-3 py-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="min-w-0 break-words">
+                      Encomenda <strong>{review.orderCode ?? review.orderId}</strong> · <strong>{money(review.differenceMzn)}</strong>
+                      {direction === "positive" ? " (o cliente pagou a menos)" : direction === "negative" ? " (o cliente pagou a mais)" : ""}
+                    </span>
+                    <Link href={weightOrderPagePath(review.orderId)} className={`${smallButton} min-h-11 px-4`}>
+                      Abrir encomenda
+                    </Link>
+                  </div>
+                  <p className="mt-1 break-words text-[var(--color-text-secondary)]">
+                    Causada por {review.triggeredBy ?? "--"} em {dateTime(review.createdAt)} · {review.triggerReason ?? ""}
+                  </p>
+                </li>
+              );
+            })}
           </ul>
         )
       ) : null}
