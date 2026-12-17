@@ -1,7 +1,8 @@
 // Cobrança por peso — lista FECHADA dos endpoints que o painel pode chamar através de /api/admin/weight/**.
 // Fase 1: os cinco GET de consulta. Fase 2: POST orders/:id/packages (recepção e pesagem de um pacote). Fase 3.0: os
 // três ficheiros privados chegam em BYTES (já não há ligações temporárias). Fase 3.1: nova tarifa e taxa mínima.
-// Fase 3.2: corrigir, anular, declarar todos recebidos e reabrir a recepção. Tudo o resto (outro método, outro
+// Fase 3.2: corrigir, anular, declarar todos recebidos e reabrir a recepção. Fase 3.3: cobranças (criar, cancelar,
+// decidir pedidos de cancelamento) e pedidos do cliente registados ao balcão. Tudo o resto (outro método, outro
 // caminho, ids inválidos, segmentos estranhos) é recusado com 404 sem chegar ao backend.
 // A autorização efectiva é sempre do backend (SecurityConfig + @PreAuthorize + WeightVisibility).
 
@@ -23,6 +24,11 @@ const WEIGHT_RULES: Record<WeightProxyMethod, RegExp[]> = {
     "packages/:id/void",
     "orders/:id/reception/complete",
     "orders/:id/reception/reopen",
+    "orders/:id/charges",
+    "charges/:id/cancel",
+    "charge-requests/:id/decision",
+    "orders/:id/charge-requests",
+    "charges/:id/cancel-requests",
   ]),
 };
 

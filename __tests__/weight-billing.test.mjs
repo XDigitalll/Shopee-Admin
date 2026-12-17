@@ -5,8 +5,21 @@ import { test } from "node:test";
 import { resolveBillingBackendPath } from "../lib/admin/billing-proxy.ts";
 import { ROLE_ACCESS, ROUTE_ACCESS_RULES, getModuleForPath, hasModuleAccess } from "../lib/admin/roles.ts";
 import {
+  CANCEL_REASON_MIN,
+  DECISION_NOTE_MIN,
   WEIGHT_REASON_MIN,
   allowedOperation,
+  canDecideRequest,
+  chargeActions,
+  chargeablePackages,
+  requestOutcomeMessage,
+  selectedPackageIds,
+  topUpDue,
+  weightCancelChargePath,
+  weightCancelRequestPath,
+  weightChargeRequestPath,
+  weightChargesPath,
+  weightRequestDecisionPath,
   localDateTimeToIso,
   packageActions,
   parseMoneyInput,
@@ -63,7 +76,7 @@ test("proxy da cobranca por peso: so os cinco GET da fase 0", () => {
   }
 });
 
-test("proxy da cobranca por peso: so as escritas aprovadas (fase 2, 3.1 e 3.2)", () => {
+test("proxy da cobranca por peso: so as escritas aprovadas (fase 2 e 3.1 a 3.3)", () => {
   const writes = [
     "orders/42/packages",
     "rates",
@@ -72,6 +85,11 @@ test("proxy da cobranca por peso: so as escritas aprovadas (fase 2, 3.1 e 3.2)",
     "packages/7/void",
     "orders/42/reception/complete",
     "orders/42/reception/reopen",
+    "orders/42/charges",
+    "charges/9/cancel",
+    "charge-requests/5/decision",
+    "orders/42/charge-requests",
+    "charges/9/cancel-requests",
   ];
   for (const path of writes) {
     assert.equal(resolveWeightBackendPath("POST", seg(path)), `/admin/weight/${path}`, path);
@@ -96,7 +114,13 @@ test("proxy da cobranca por peso: so as escritas aprovadas (fase 2, 3.1 e 3.2)",
     "orders/42/reception",
     "orders/42/reception/close",
     "orders/42/pickups",
-    "orders/42/charges",
+    "orders/42/charges/9",
+    "orders/42/charges/9/cancel",
+    "charges/9",
+    "charges/9/payments",
+    "charges/abc/cancel",
+    "charge-requests/5",
+    "charge-requests/5/approve",
     "orders/42/waivers",
     "rates/1",
     "packages/7",
@@ -331,12 +355,17 @@ test("modulo de peso: so as escritas aprovadas, sempre por billingWrite (chave d
   assert.doesNotMatch(view, /method:\s*"(POST|PUT|PATCH|DELETE)"|Idempotency-Key|adminApiFetch/);
   const writes = (view.match(/billingWrite(<[^>]*>)?\([^,]+/g) ?? []).sort();
   assert.deepEqual(writes, [
+    "billingWrite(weightCancelChargePath(charge.id)",
     "billingWrite(weightMinimumPath(view.orderId)",
     "billingWrite(weightReceptionPath(view.orderId",
     "billingWrite(weightReceptionPath(view.orderId",
+    "billingWrite(weightRequestDecisionPath(request.id)",
     "billingWrite(weightVoidPackagePath(pkg.id)",
+    "billingWrite<WeightChargeResult>(weightChargesPath(view.orderId)",
     "billingWrite<WeightCorrectionResult>(weightCorrectionPath(pkg.id)",
     "billingWrite<WeightPackageReceived>(weightReceivePackagePath(orderId)",
+    "billingWrite<WeightRequestResult>(weightCancelRequestPath(charge.id)",
+    "billingWrite<WeightRequestResult>(weightChargeRequestPath(view.orderId)",
   ]);
   assert.match(view, /billingWrite<WeightPackageReceived>\(weightReceivePackagePath\(orderId\), "POST", form\)/);
   // O codigo de levantamento e do cliente: o painel nunca o mostra.
@@ -555,4 +584,110 @@ test("fase 3.1: campo de data e hora no dialogo partilhado", () => {
   const ui = read("components/admin/billing/ui.tsx");
   assert.match(ui, /"checkbox" \| "datetime"/);
   assert.match(ui, /type="datetime-local"/);
+});
+
+// ───────────────────────────── fase 3.3: cobranças e pedidos ao balcão ─────────────────────────────
+
+test("fase 3.3: caminhos das cobrancas, so com ids validos e na lista do proxy", () => {
+  assert.equal(weightChargesPath(42), "/api/admin/weight/orders/42/charges");
+  assert.equal(weightCancelChargePath("9"), "/api/admin/weight/charges/9/cancel");
+  assert.equal(weightRequestDecisionPath(5), "/api/admin/weight/charge-requests/5/decision");
+  assert.equal(weightChargeRequestPath(42), "/api/admin/weight/orders/42/charge-requests");
+  assert.equal(weightCancelRequestPath(9), "/api/admin/weight/charges/9/cancel-requests");
+  for (const bad of ["abc", "../1", "-1", 0, 1.5, ""]) {
+    for (const build of [weightChargesPath, weightCancelChargePath, weightRequestDecisionPath, weightChargeRequestPath, weightCancelRequestPath]) {
+      assert.throws(() => build(bad), /invalido/, String(bad));
+    }
+  }
+  for (const path of [weightChargesPath(1), weightCancelChargePath(1), weightRequestDecisionPath(1), weightChargeRequestPath(1), weightCancelRequestPath(1)]) {
+    assert.ok(resolveWeightBackendPath("POST", seg(path.replace("/api/admin/weight/", ""))), path);
+    assert.equal(resolveWeightBackendPath("GET", seg(path.replace("/api/admin/weight/", ""))), null, path);
+  }
+});
+
+const CHARGE_VIEW = (extra) => ({
+  ...OPS(),
+  packages: [
+    PKG({ id: 1, packageNo: 1 }),
+    PKG({ id: 2, packageNo: 2, billingStatus: "IN_CHARGE" }),
+    PKG({ id: 3, packageNo: 3, physicalStatus: "VOIDED" }),
+    PKG({ id: 4, packageNo: 4, billingStatus: "PAYMENT_WAIVED" }),
+    PKG({ id: 5, packageNo: 5 }),
+    PKG({ id: 6, packageNo: 6, pickupStatus: "PICKED_UP" }),
+  ],
+  waivers: [{ status: "PENDING", packageNos: [5] }, { status: "REJECTED", packageNos: [1] }],
+  minimum: null,
+  requests: [],
+  ...extra,
+});
+
+test("fase 3.3: so se oferecem os pacotes que se podem cobrar", () => {
+  assert.deepEqual(chargeablePackages(CHARGE_VIEW()).map((pkg) => pkg.packageNo), [1]);
+  assert.equal(topUpDue(CHARGE_VIEW()), 0);
+  assert.equal(topUpDue(CHARGE_VIEW({ minimum: { topUpDueMzn: 150.5 } })), 150.5);
+  assert.equal(topUpDue(CHARGE_VIEW({ minimum: { topUpDueMzn: 0 } })), 0);
+  assert.deepEqual(selectedPackageIds({ pkg_12: "true", pkg_3: "true", pkg_4: "", reason: "true", "pkg_x": "true" }), [3, 12]);
+});
+
+test("fase 3.3: botoes das cobrancas por cargo e estado", () => {
+  const charge = (status, id = 9) => ({ id, status });
+  const finance = chargeActions(CHARGE_VIEW(OPS("MANAGE_CHARGES")));
+  assert.equal(finance.create, true);
+  assert.equal(finance.request, false);
+  assert.equal(finance.cancel(charge("AWAITING_PAYMENT")), true);
+  for (const status of ["PAYMENT_SUBMITTED", "PAID", "CANCELLED"]) assert.equal(finance.cancel(charge(status)), false, status);
+  assert.equal(finance.requestCancel(charge("AWAITING_PAYMENT")), false);
+
+  const counter = chargeActions(CHARGE_VIEW(OPS("REGISTER_CHARGE_REQUEST")));
+  assert.equal(counter.create, false);
+  assert.equal(counter.request, true);
+  assert.equal(counter.cancel(charge("AWAITING_PAYMENT")), false);
+  assert.equal(counter.requestCancel(charge("AWAITING_PAYMENT")), true);
+  assert.equal(counter.requestCancel(charge("PAYMENT_SUBMITTED")), true);
+  for (const status of ["PAID", "CANCELLED"]) assert.equal(counter.requestCancel(charge(status)), false, status);
+
+  // Nada para cobrar e sem acerto em falta: sem botões de criar; com acerto em falta: aparecem.
+  const empty = { packages: [PKG({ billingStatus: "PAID" })], waivers: [], requests: [] };
+  assert.equal(chargeActions({ ...empty, ...OPS("MANAGE_CHARGES"), minimum: null }).create, false);
+  assert.equal(chargeActions({ ...empty, ...OPS("MANAGE_CHARGES"), minimum: { topUpDueMzn: 100 } }).create, true);
+
+  // Com um pedido de cancelamento à espera das Finanças: decide-se o pedido, não se cancela por fora.
+  const pending = CHARGE_VIEW({
+    ...OPS("MANAGE_CHARGES", "REGISTER_CHARGE_REQUEST"),
+    requests: [{ id: 5, kind: "CANCEL_CHARGE", status: "PENDING_FINANCE", targetChargeId: 9 }],
+  });
+  assert.equal(chargeActions(pending).cancel(charge("AWAITING_PAYMENT", 9)), false);
+  assert.equal(chargeActions(pending).requestCancel(charge("AWAITING_PAYMENT", 9)), false);
+  assert.equal(chargeActions(pending).cancel(charge("AWAITING_PAYMENT", 10)), true);
+  // Sem cargo: nada.
+  const none = chargeActions(CHARGE_VIEW());
+  assert.equal(none.create || none.request || none.cancel(charge("AWAITING_PAYMENT")) || none.requestCancel(charge("AWAITING_PAYMENT")), false);
+});
+
+test("fase 3.3: decidir pedidos de cancelamento so Financas e so pendentes", () => {
+  const request = (status, kind = "CANCEL_CHARGE") => ({ status, kind });
+  assert.equal(canDecideRequest(OPS("MANAGE_CHARGES"), request("PENDING_FINANCE")), true);
+  assert.equal(canDecideRequest(OPS("REGISTER_CHARGE_REQUEST"), request("PENDING_FINANCE")), false);
+  assert.equal(canDecideRequest(OPS("MANAGE_CHARGES"), request("EXECUTED")), false);
+  assert.equal(canDecideRequest(OPS("MANAGE_CHARGES"), request("REJECTED")), false);
+  assert.equal(canDecideRequest(OPS("MANAGE_CHARGES"), request("PENDING_FINANCE", "CREATE_CHARGE")), false);
+  assert.equal(CANCEL_REASON_MIN, 5);
+  assert.equal(DECISION_NOTE_MIN, 10);
+});
+
+test("fase 3.3: resultado do pedido ao balcao (recusa do sistema nao e um erro escondido)", () => {
+  assert.match(requestOutcomeMessage({ kind: "CREATE_CHARGE", status: "REJECTED", outcomeNote: "O pacote 1 ja esta pago.", charge: null }),
+    /^Pedido recusado pelo sistema: O pacote 1 ja esta pago\.$/);
+  assert.match(requestOutcomeMessage({ kind: "CREATE_CHARGE", status: "EXECUTED", outcomeNote: null, charge: { chargeNo: 3 } }), /cobrança 3 criada pelo sistema/);
+  assert.match(requestOutcomeMessage({ kind: "CANCEL_CHARGE", status: "EXECUTED", outcomeNote: null, charge: null }), /cancelada automaticamente/);
+  assert.match(requestOutcomeMessage({ kind: "CANCEL_CHARGE", status: "PENDING_FINANCE", outcomeNote: null, charge: null }), /à espera da decisão das Finanças/);
+});
+
+test("fase 3.3: no painel o cliente nunca indica valores (so pacotes) e a recusa aparece como erro", () => {
+  const view = read("components/admin/weight/weight-order-view.tsx");
+  assert.match(view, /billingWrite<WeightChargeResult>\(weightChargesPath\(view\.orderId\), "POST", \{ packageIds \}\)/);
+  assert.match(view, /billingWrite<WeightRequestResult>\(weightChargeRequestPath\(view\.orderId\), "POST", \{ packageIds \}\)/);
+  assert.match(view, /onDone\(requestOutcomeMessage\(result\), result\.status === "REJECTED"\)/);
+  assert.match(view, /tone=\{notice\.failed \? "error" : "success"\}/);
+  assert.doesNotMatch(view, /amountMzn: values|totalAmountMzn: values/);
 });

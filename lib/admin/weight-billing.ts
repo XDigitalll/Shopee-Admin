@@ -345,6 +345,43 @@ export function weightReceptionPath(orderId: string | number, action: "complete"
   return `${WEIGHT_API}/orders/${idOrThrow(orderId)}/reception/${action}`;
 }
 
+// Fase 3.3: cobranças (Finanças) e pedidos do cliente registados ao balcão.
+
+/** Criar cobrança (Finanças) — JSON {packageIds}. */
+export function weightChargesPath(orderId: string | number) {
+  return `${WEIGHT_API}/orders/${idOrThrow(orderId)}/charges`;
+}
+
+/** Cancelar cobrança (Finanças) — JSON {reason}. */
+export function weightCancelChargePath(chargeId: string | number) {
+  return `${WEIGHT_API}/charges/${idOrThrow(chargeId)}/cancel`;
+}
+
+/** Decidir um pedido de cancelamento (Finanças) — JSON {approve, note}. */
+export function weightRequestDecisionPath(requestId: string | number) {
+  return `${WEIGHT_API}/charge-requests/${idOrThrow(requestId)}/decision`;
+}
+
+/** Pedido de cobrança do cliente registado ao balcão — JSON {packageIds}. */
+export function weightChargeRequestPath(orderId: string | number) {
+  return `${WEIGHT_API}/orders/${idOrThrow(orderId)}/charge-requests`;
+}
+
+/** Pedido de cancelamento do cliente registado ao balcão — JSON {reason}. */
+export function weightCancelRequestPath(chargeId: string | number) {
+  return `${WEIGHT_API}/charges/${idOrThrow(chargeId)}/cancel-requests`;
+}
+
+export type WeightChargeResult = { chargeId: number; chargeNo: number; status: WeightChargeStatus; totalAmountMzn: Money };
+/** Um pedido recusado pelo sistema é uma resposta normal: status REJECTED com o motivo em outcomeNote. */
+export type WeightRequestResult = {
+  requestId: number;
+  kind: ChargeRequestKind;
+  status: ChargeRequestStatus;
+  outcomeNote: string | null;
+  charge: WeightChargeResult | null;
+};
+
 /** Respostas do backend (AdminWeightBillingController). */
 export type WeightRateDefined = { rateId: number; ratePerKg: Money; effectiveFrom: string | null };
 export type WeightCorrectionResult = { packageId: number; applied: boolean; correctionId: number | null };
@@ -639,4 +676,94 @@ export function receptionActions(view: Pick<WeightOrderView, "allowedOperations"
     complete: open && Boolean(allowedOperation(view, "DECLARE_ALL_RECEIVED")) && activePackages(view).length > 0,
     reopen: !open && Boolean(allowedOperation(view, "REOPEN_RECEPTION")),
   };
+}
+
+// ───────────────────────────── fase 3.3: cobranças e pedidos ao balcão ─────────────────────────────
+// Regras do backend (WeightChargeService / WeightChargeRequestService); o painel só mostra o que faz sentido.
+
+/** Motivo de cancelamento (backend: mínimo 5) e nota da decisão das Finanças (backend: mínimo 10). */
+export const CANCEL_REASON_MIN = 5;
+export const DECISION_NOTE_MIN = 10;
+
+/** Pacotes com pedido de dispensa à espera das Finanças (não se cobram). */
+function packagesInPendingWaiver(view: Pick<WeightOrderView, "waivers">) {
+  const numbers = new Set<number>();
+  for (const waiver of view.waivers ?? []) {
+    if (waiver.status !== "PENDING") continue;
+    for (const no of waiver.packageNos) if (no !== null) numbers.add(no);
+  }
+  return numbers;
+}
+
+/** Pacotes que podem entrar numa cobrança agora: activos, por cobrar, por levantar e sem dispensa pendente. */
+export function chargeablePackages(view: Pick<WeightOrderView, "packages" | "waivers">) {
+  const waiting = packagesInPendingWaiver(view);
+  return activePackages(view).filter(
+    (pkg) => pkg.billingStatus === "UNBILLED" && pkg.pickupStatus === "AWAITING_PICKUP" && !waiting.has(pkg.packageNo),
+  );
+}
+
+/** Acerto da taxa mínima ainda por cobrar (só quem vê os valores o sabe; os outros recebem 0). */
+export function topUpDue(view: Pick<WeightOrderView, "minimum">) {
+  const value = Number(view.minimum?.topUpDueMzn ?? 0);
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/** Ids escolhidos nos campos "pkg_<id>" do diálogo, por ordem crescente. */
+export function selectedPackageIds(values: Record<string, string>) {
+  return Object.entries(values)
+    .filter(([name, value]) => /^pkg_\d{1,18}$/.test(name) && value === "true")
+    .map(([name]) => Number(name.slice(4)))
+    .sort((a, b) => a - b);
+}
+
+/** Cobranças por pedido aberto de cancelamento à espera das Finanças. */
+function pendingCancelRequests(view: Pick<WeightOrderView, "requests">) {
+  return new Set(
+    (view.requests ?? [])
+      .filter((request) => request.kind === "CANCEL_CHARGE" && request.status === "PENDING_FINANCE" && request.targetChargeId !== null)
+      .map((request) => request.targetChargeId as number),
+  );
+}
+
+/**
+ * Botões da secção «Cobranças»:
+ * - criar (Finanças) e registar pedido ao balcão: há pacotes que se podem cobrar ou acerto do mínimo em falta;
+ * - por cobrança: cancelar (Finanças, só por pagar e sem pedido de cancelamento pendente) e pedir o cancelamento ao
+ *   balcão (por pagar ou com comprovativo em análise; o sistema decide se é automático ou vai às Finanças).
+ */
+export function chargeActions(view: Pick<WeightOrderView, "allowedOperations" | "packages" | "waivers" | "minimum" | "requests">) {
+  const something = chargeablePackages(view).length > 0 || topUpDue(view) > 0;
+  const manage = allowedOperation(view, "MANAGE_CHARGES");
+  const counter = allowedOperation(view, "REGISTER_CHARGE_REQUEST");
+  const pending = pendingCancelRequests(view);
+  return {
+    create: Boolean(manage) && something,
+    createExceptional: Boolean(manage?.exceptional),
+    request: Boolean(counter) && something,
+    cancel: (charge: Pick<WeightChargeView, "id" | "status">) =>
+      Boolean(manage) && charge.status === "AWAITING_PAYMENT" && !pending.has(charge.id),
+    requestCancel: (charge: Pick<WeightChargeView, "id" | "status">) =>
+      Boolean(counter) && (charge.status === "AWAITING_PAYMENT" || charge.status === "PAYMENT_SUBMITTED") && !pending.has(charge.id),
+  };
+}
+
+/** Aprovar ou recusar um pedido de cancelamento: Finanças (ou SUPER_ADMIN) e pedido à espera delas. */
+export function canDecideRequest(view: Pick<WeightOrderView, "allowedOperations">, request: Pick<WeightRequestView, "kind" | "status">) {
+  return Boolean(allowedOperation(view, "MANAGE_CHARGES")) && request.kind === "CANCEL_CHARGE" && request.status === "PENDING_FINANCE";
+}
+
+/** Mensagem para o resultado de um pedido registado ao balcão (o sistema pode recusar: não é um erro). */
+export function requestOutcomeMessage(result: Pick<WeightRequestResult, "kind" | "status" | "outcomeNote" | "charge">) {
+  const create = result.kind === "CREATE_CHARGE";
+  if (result.status === "REJECTED") {
+    return `Pedido recusado pelo sistema: ${result.outcomeNote ?? "sem motivo indicado"}`;
+  }
+  if (result.status === "PENDING_FINANCE") {
+    return "Pedido de cancelamento registado: fica à espera da decisão das Finanças.";
+  }
+  if (create) {
+    return result.charge ? `Pedido registado: cobrança ${result.charge.chargeNo} criada pelo sistema.` : "Pedido registado.";
+  }
+  return "Pedido registado: cobrança cancelada automaticamente.";
 }

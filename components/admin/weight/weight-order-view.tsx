@@ -29,6 +29,8 @@ import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { humanizeOrderStatus } from "@/lib/admin/format";
 import { hasPermission } from "@/lib/admin/permissions";
 import {
+  CANCEL_REASON_MIN,
+  DECISION_NOTE_MIN,
   MONEY_INPUT_ERROR,
   PACKAGE_TEXT_MAX,
   SCALE_PHOTO_ACCEPT,
@@ -36,6 +38,9 @@ import {
   WEIGHT_REASON_MIN,
   activePackages,
   allowedOperation,
+  canDecideRequest,
+  chargeActions,
+  chargeablePackages,
   formatKg,
   operationLabel,
   optionalPackageText,
@@ -44,21 +49,33 @@ import {
   parseWeightKgInput,
   receivePackageErrorMessage,
   receptionActions,
+  requestOutcomeMessage,
   requiredReason,
   scalePhotoError,
+  selectedPackageIds,
   signedDifference,
+  topUpDue,
+  weightCancelChargePath,
+  weightCancelRequestPath,
+  weightChargeRequestPath,
+  weightChargesPath,
   weightCorrectionPath,
   weightMinimumPath,
   weightOrderPath,
   weightReceivePackagePath,
   weightReceptionPath,
+  weightRequestDecisionPath,
   weightStatus,
   weightVoidPackagePath,
   weightWriteErrorMessage,
+  type WeightChargeResult,
+  type WeightChargeView,
   type WeightCorrectionResult,
   type WeightOrderView as OrderView,
   type WeightPackageReceived,
   type WeightPackageView,
+  type WeightRequestResult,
+  type WeightRequestView,
 } from "@/lib/admin/weight-billing";
 
 const DENIED =
@@ -274,6 +291,116 @@ function minimumRequest(view: OrderView, exceptional: boolean, remove: boolean, 
   };
 }
 
+// ───────────────────────────── fase 3.3: cobranças ─────────────────────────────
+
+/**
+ * Escolha dos pacotes (um visto por pacote que se pode cobrar). counter = pedido do cliente registado ao balcão: o
+ * sistema valida e cria a cobrança em nome do cliente; sem counter = as Finanças criam directamente.
+ */
+function newChargeRequest(view: OrderView, counter: boolean, exceptional: boolean, onDone: (message: string, failed: boolean) => void): ActionRequest {
+  const candidates = chargeablePackages(view);
+  const topUp = topUpDue(view);
+  const intro = counter
+    ? "Registe o pedido do cliente: escolha os pacotes que ele quer pagar. O sistema confirma o estado dos pacotes e calcula o valor; a cobrança fica em nome do cliente."
+    : "Escolha os pacotes a incluir. O valor é calculado pelo sistema a partir do peso e da tarifa de cada pacote.";
+  const extra = [
+    topUp > 0 ? `O acerto da taxa mínima em falta (${money(topUp)}) entra automaticamente nesta cobrança.` : "",
+    exceptional ? "Criar cobranças é uma operação das Finanças: como SUPER_ADMIN, fica registada como intervenção excepcional." : "",
+  ].filter(Boolean);
+  return {
+    title: counter ? "Registar pedido de cobrança do cliente" : "Criar cobrança",
+    message: [intro, ...extra].join(" "),
+    confirmLabel: counter ? "Registar pedido" : "Criar cobrança",
+    fields: candidates.map((pkg) => ({
+      name: `pkg_${pkg.id}`,
+      kind: "checkbox" as const,
+      label: [`Pacote #${pkg.packageNo}`, pkg.weightKg !== null ? formatKg(pkg.weightKg) : null, pkg.amountMzn !== null ? money(pkg.amountMzn) : null]
+        .filter(Boolean)
+        .join(" · "),
+    })),
+    submit: async (values) => {
+      const packageIds = selectedPackageIds(values);
+      if (packageIds.length === 0 && topUp <= 0) throw new Error("Escolha pelo menos um pacote.");
+      try {
+        if (counter) {
+          const result = await billingWrite<WeightRequestResult>(weightChargeRequestPath(view.orderId), "POST", { packageIds });
+          onDone(requestOutcomeMessage(result), result.status === "REJECTED");
+        } else {
+          const result = await billingWrite<WeightChargeResult>(weightChargesPath(view.orderId), "POST", { packageIds });
+          onDone(`Cobrança ${result.chargeNo} criada: ${money(result.totalAmountMzn)}.`, false);
+        }
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, counter ? "Não foi possível registar o pedido." : "Não foi possível criar a cobrança."));
+      }
+    },
+  };
+}
+
+/** As Finanças cancelam uma cobrança por pagar (os pacotes voltam a «por cobrar»). */
+function cancelChargeRequest(charge: WeightChargeView, onDone: () => void): ActionRequest {
+  return {
+    title: `Cancelar a cobrança ${charge.chargeNo}`,
+    message: "Os pacotes desta cobrança voltam a ficar por cobrar. Uma cobrança paga nunca se cancela (usa-se o reembolso).",
+    confirmLabel: "Cancelar cobrança",
+    danger: true,
+    fields: [{ name: "reason", label: "Motivo", kind: "textarea", required: true, hint: `Mínimo ${CANCEL_REASON_MIN} caracteres. Fica na auditoria.` }],
+    submit: async (values) => {
+      const reason = requiredReason(values.reason, `Indique o motivo do cancelamento (mínimo ${CANCEL_REASON_MIN} caracteres).`, CANCEL_REASON_MIN);
+      if (reason.error) throw new Error(reason.error);
+      try {
+        await billingWrite(weightCancelChargePath(charge.id), "POST", { reason: reason.value });
+        onDone();
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível cancelar a cobrança."));
+      }
+    },
+  };
+}
+
+/** Pedido de cancelamento do cliente registado ao balcão: automático ou à espera das Finanças (decide o sistema). */
+function requestCancelRequest(charge: WeightChargeView, onDone: (message: string, failed: boolean) => void): ActionRequest {
+  return {
+    title: `Pedido de cancelamento da cobrança ${charge.chargeNo}`,
+    message:
+      "Registe o pedido do cliente. Se a cobrança foi pedida por ele e não tem comprovativo, é cancelada logo; nos outros casos fica à espera da decisão das Finanças.",
+    confirmLabel: "Registar pedido",
+    fields: [{ name: "reason", label: "Motivo indicado pelo cliente", kind: "textarea", required: true, hint: `Mínimo ${CANCEL_REASON_MIN} caracteres.` }],
+    submit: async (values) => {
+      const reason = requiredReason(values.reason, `Indique o motivo do cliente (mínimo ${CANCEL_REASON_MIN} caracteres).`, CANCEL_REASON_MIN);
+      if (reason.error) throw new Error(reason.error);
+      try {
+        const result = await billingWrite<WeightRequestResult>(weightCancelRequestPath(charge.id), "POST", { reason: reason.value });
+        onDone(requestOutcomeMessage(result), result.status === "REJECTED");
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível registar o pedido."));
+      }
+    },
+  };
+}
+
+/** As Finanças aprovam (cancela a cobrança) ou recusam (a cobrança mantém-se) um pedido de cancelamento. */
+function decideRequestDialog(request: WeightRequestView, approve: boolean, onDone: () => void): ActionRequest {
+  return {
+    title: approve ? "Aprovar o pedido de cancelamento" : "Recusar o pedido de cancelamento",
+    message: approve
+      ? "A cobrança é cancelada e os pacotes voltam a ficar por cobrar. Quem fez ou registou o pedido não o pode decidir."
+      : "A cobrança mantém-se por pagar. Quem fez ou registou o pedido não o pode decidir.",
+    confirmLabel: approve ? "Aprovar e cancelar" : "Recusar pedido",
+    danger: approve,
+    fields: [{ name: "note", label: "Justificação", kind: "textarea", required: true, hint: `Mínimo ${DECISION_NOTE_MIN} caracteres. Fica na auditoria.` }],
+    submit: async (values) => {
+      const note = requiredReason(values.note, `Justifique a decisão (mínimo ${DECISION_NOTE_MIN} caracteres).`, DECISION_NOTE_MIN);
+      if (note.error) throw new Error(note.error);
+      try {
+        await billingWrite(weightRequestDecisionPath(request.id), "POST", { approve, note: note.value });
+        onDone();
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível guardar a decisão."));
+      }
+    },
+  };
+}
+
 /** Acções da página (abrem o diálogo; o resultado aparece numa mensagem e a vista volta a ser consultada). */
 type Actions = {
   receive: () => void;
@@ -282,6 +409,11 @@ type Actions = {
   declareAll: () => void;
   reopen: () => void;
   minimum: (remove: boolean) => void;
+  createCharge: () => void;
+  requestCharge: () => void;
+  cancelCharge: (charge: WeightChargeView) => void;
+  requestCancel: (charge: WeightChargeView) => void;
+  decide: (request: WeightRequestView, approve: boolean) => void;
 };
 
 /** Detalhe da cobrança por peso de uma encomenda. Cada secção só aparece se o backend a enviou. */
@@ -290,7 +422,11 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
   const { data, error, loading, reload } = useWeightResource<OrderView>(weightOrderPath(orderId));
   const canSeeModule = hasPermission(profile, "weightBilling");
   const [dialog, setDialog] = useState<ActionRequest | null>(null);
-  const [notice, setNotice] = useState("");
+  const [notice, setNoticeState] = useState<{ text: string; failed: boolean } | null>(null);
+
+  function setNotice(text: string, failed = false) {
+    setNoticeState(text ? { text, failed } : null);
+  }
 
   function open(request: ActionRequest) {
     setNotice("");
@@ -319,6 +455,17 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
             setNotice(remove ? "Taxa mínima retirada." : "Taxa mínima guardada."),
           ),
         ),
+      createCharge: () =>
+        open(newChargeRequest(view, false, Boolean(allowedOperation(view, "MANAGE_CHARGES")?.exceptional), setNotice)),
+      requestCharge: () => open(newChargeRequest(view, true, false, setNotice)),
+      cancelCharge: (charge) => open(cancelChargeRequest(charge, () => setNotice(`Cobrança ${charge.chargeNo} cancelada.`))),
+      requestCancel: (charge) => open(requestCancelRequest(charge, setNotice)),
+      decide: (request, approve) =>
+        open(
+          decideRequestDialog(request, approve, () =>
+            setNotice(approve ? "Pedido aprovado: cobrança cancelada." : "Pedido recusado: a cobrança mantém-se."),
+          ),
+        ),
     };
   }
 
@@ -331,12 +478,12 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
             Cobrança por peso {data?.orderCode ? `· ${data.orderCode}` : `· encomenda ${orderId}`}
           </h1>
           <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
-            Pacotes, recepção e taxa mínima. Cobranças, pagamentos e dispensas chegam nas próximas fases.
+            Pacotes, recepção, taxa mínima e cobranças. Pagamentos, dispensas e levantamentos chegam nas próximas fases.
           </p>
         </div>
       </header>
 
-      {notice ? <AdminBanner message={notice} tone="success" /> : null}
+      {notice ? <AdminBanner message={notice.text} tone={notice.failed ? "error" : "success"} /> : null}
       {loading && !data ? <WeightLoading message="A obter a cobrança por peso desta encomenda." /> : null}
       {error && !data ? <WeightLoadError error={error} onRetry={reload} deniedMessage={DENIED} /> : null}
       {data ? <Body view={data} actions={actionsFor(data)} /> : null}
@@ -379,11 +526,11 @@ function Body({ view, actions }: { view: OrderView; actions: Actions }) {
       {view.delivery ? <DeliverySection view={view} /> : null}
       {view.packages ? <PackagesSection view={view} actions={actions} /> : null}
       {view.minimum ? <MinimumSection view={view} actions={actions} /> : null}
-      {view.charges ? <ChargesSection view={view} /> : null}
+      {view.charges ? <ChargesSection view={view} actions={actions} /> : null}
       {view.payments ? <PaymentsSection view={view} /> : null}
       {view.pickups ? <PickupsSection view={view} /> : null}
       {view.waivers ? <WaiversSection view={view} /> : null}
-      {view.requests ? <RequestsSection view={view} /> : null}
+      {view.requests ? <RequestsSection view={view} actions={actions} /> : null}
       {view.finance ? <FinanceSection view={view} /> : null}
     </>
   );
@@ -412,9 +559,9 @@ function OperationsSection({ view }: { view: OrderView }) {
             ))}
           </ul>
           <p className="mt-3 text-xs text-[var(--color-text-secondary)]">
-            A recepção, a correcção e a anulação de pacotes fazem-se na secção «Pacotes»; a taxa mínima na sua secção. Os
-            botões das outras operações ficam disponíveis nas próximas fases. Uma intervenção excepcional do SUPER_ADMIN
-            exige motivo e fica registada na auditoria.
+            A recepção, a correcção e a anulação de pacotes fazem-se na secção «Pacotes»; a taxa mínima e as cobranças nas
+            suas secções. Os botões das outras operações ficam disponíveis nas próximas fases. Uma intervenção excepcional
+            do SUPER_ADMIN fica registada na auditoria.
           </p>
         </>
       )}
@@ -580,10 +727,29 @@ function MinimumSection({ view, actions }: { view: OrderView; actions: Actions }
   );
 }
 
-function ChargesSection({ view }: { view: OrderView }) {
+function ChargesSection({ view, actions }: { view: OrderView; actions: Actions }) {
   const list = view.charges!;
+  const allowed = chargeActions(view);
   return (
-    <Section title="Cobranças">
+    <Section
+      title="Cobranças"
+      action={
+        allowed.create || allowed.request ? (
+          <div className="flex flex-wrap gap-2">
+            {allowed.create ? (
+              <button type="button" className={`${primaryButton} min-h-11 px-4 text-sm`} onClick={actions.createCharge}>
+                Criar cobrança
+              </button>
+            ) : null}
+            {allowed.request ? (
+              <button type="button" className={`${smallButton} min-h-11 px-4 text-sm`} onClick={actions.requestCharge}>
+                Registar pedido do cliente
+              </button>
+            ) : null}
+          </div>
+        ) : null
+      }
+    >
       {list.length === 0 ? (
         <EmptyNote>Ainda não há cobranças nesta encomenda.</EmptyNote>
       ) : (
@@ -632,11 +798,45 @@ function ChargesSection({ view }: { view: OrderView }) {
                   </table>
                 </div>
               ) : null}
+              <ChargeButtons charge={charge} allowed={allowed} actions={actions} />
             </article>
           ))}
         </div>
       )}
     </Section>
+  );
+}
+
+/** Cancelar (Finanças) e pedir o cancelamento ao balcão, só no estado certo (o backend volta a verificar). */
+function ChargeButtons({
+  charge,
+  allowed,
+  actions,
+}: {
+  charge: WeightChargeView;
+  allowed: ReturnType<typeof chargeActions>;
+  actions: Actions;
+}) {
+  const cancel = allowed.cancel(charge);
+  const request = allowed.requestCancel(charge);
+  if (!cancel && !request) return null;
+  return (
+    <div className="mt-3 flex flex-wrap gap-2 border-t border-[var(--color-border)] pt-3">
+      {cancel ? (
+        <button
+          type="button"
+          className={`${smallButton} min-h-11 px-4 text-[var(--color-danger)]`}
+          onClick={() => actions.cancelCharge(charge)}
+        >
+          Cancelar cobrança
+        </button>
+      ) : null}
+      {request ? (
+        <button type="button" className={`${smallButton} min-h-11 px-4`} onClick={() => actions.requestCancel(charge)}>
+          Pedido de cancelamento do cliente
+        </button>
+      ) : null}
+    </div>
   );
 }
 
@@ -737,7 +937,7 @@ function WaiversSection({ view }: { view: OrderView }) {
   );
 }
 
-function RequestsSection({ view }: { view: OrderView }) {
+function RequestsSection({ view, actions }: { view: OrderView; actions: Actions }) {
   const list = view.requests!;
   return (
     <Section title="Pedidos do cliente">
@@ -761,6 +961,16 @@ function RequestsSection({ view }: { view: OrderView }) {
                 {request.outcomeNote ? <Fact label="Resultado">{request.outcomeNote}</Fact> : null}
                 {request.registeredBy !== null ? <Fact label="Registado por">{text(request.registeredBy)}</Fact> : null}
               </div>
+              {canDecideRequest(view, request) ? (
+                <div className="mt-3 flex flex-wrap gap-2 border-t border-[var(--color-border)] pt-3">
+                  <button type="button" className={`${primaryButton} min-h-11 px-4 text-sm`} onClick={() => actions.decide(request, true)}>
+                    Aprovar cancelamento
+                  </button>
+                  <button type="button" className={`${smallButton} min-h-11 px-4 text-sm`} onClick={() => actions.decide(request, false)}>
+                    Recusar
+                  </button>
+                </div>
+              ) : null}
             </article>
           ))}
         </div>
