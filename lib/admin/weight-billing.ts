@@ -18,7 +18,7 @@ export type PackageBillingStatus = "UNBILLED" | "IN_CHARGE" | "PAID" | "PAYMENT_
 export type PackagePickupStatus = "AWAITING_PICKUP" | "PICKED_UP";
 export type PackagePhotoKind = "ORIGINAL" | "CORRECTION";
 export type WeightChargeStatus = "AWAITING_PAYMENT" | "PAYMENT_SUBMITTED" | "PAID" | "CANCELLED";
-export type WeightChargeItemType = "PACKAGE" | "MINIMUM_TOP_UP";
+export type WeightChargeItemType = "PACKAGE" | "MINIMUM_TOP_UP" | "SETTLEMENT";
 export type WeightChargeOrigin = "FINANCE" | "CUSTOMER_REQUEST";
 export type WeightPaymentMethod = "BANK_TRANSFER" | "COUNTER" | "COURIER";
 export type WeightPaymentStatus = "SUBMITTED" | "CONFIRMED" | "REJECTED" | "VOIDED";
@@ -28,7 +28,7 @@ export type WaiverStatus = "PENDING" | "AUTHORIZED" | "REJECTED";
 export type ChargeRequestKind = "CREATE_CHARGE" | "CANCEL_CHARGE";
 export type ChargeRequestChannel = "CUSTOMER" | "COUNTER";
 export type ChargeRequestStatus = "EXECUTED" | "REJECTED" | "PENDING_FINANCE";
-export type SettlementReviewStatus = "PENDING" | "DECIDED" | "SUPERSEDED";
+export type SettlementReviewStatus = "PENDING" | "DECIDED" | "SUPERSEDED" | "UNDONE";
 export type SettlementDecision = "REFUND" | "EXTRA_CHARGE" | "ABSORB";
 export type WeightCorrectionStatus = "PENDING_APPROVAL" | "APPROVED" | "REJECTED";
 
@@ -39,6 +39,8 @@ export type WeightOperation =
   | "SET_MINIMUM"
   | "REVIEW_WEIGHT_CORRECTION"
   | "DECIDE_SETTLEMENT"
+  | "EXECUTE_SETTLEMENT"
+  | "APPROVE_WEIGHT_REFUND"
   | "REVIEW_TRANSFER"
   | "RECORD_COUNTER_PAYMENT"
   | "MANAGE_CHARGES"
@@ -230,6 +232,27 @@ export type WeightReviewView = {
   decidedAt: string | null;
   decisionNote: string | null;
   supersededAt: string | null;
+  /** Fase 3.8: decisão desfeita (reembolso rejeitado/anulado ou cobrança adicional cancelada). */
+  undoneAt?: string | null;
+  undoneBy?: string | null;
+  undoneReason?: string | null;
+  /** Fase 3.8: reembolso ou cobrança adicional criados a partir da decisão (incluindo os anulados). */
+  executions?: WeightExecutionView[];
+};
+
+export type WeightExecutionKind = "REFUND" | "EXTRA_CHARGE";
+
+export type WeightExecutionView = {
+  kind: WeightExecutionKind;
+  id: number;
+  number: number | null;
+  /** Estado do reembolso (REQUESTED, APPROVED, PROCESSING, PAID, REJECTED, CANCELLED) ou da cobrança. */
+  status: string;
+  amountMzn: Money;
+  /** Ainda conta (não rejeitado, anulado nem cancelado). */
+  active: boolean;
+  createdBy: string | null;
+  createdAt: string | null;
 };
 
 export type WeightCorrectionView = {
@@ -460,6 +483,7 @@ const STATUS: Record<string, Record<string, Meta>> = {
   item: {
     PACKAGE: { label: "Pacote", tone: "neutral" },
     MINIMUM_TOP_UP: { label: "Acerto da taxa mínima", tone: "neutral" },
+    SETTLEMENT: { label: "Diferença de peso", tone: "neutral" },
   },
   origin: {
     FINANCE: { label: "Finanças", tone: "neutral" },
@@ -507,6 +531,19 @@ const STATUS: Record<string, Record<string, Meta>> = {
     PENDING: { label: "Por decidir", tone: "warning" },
     DECIDED: { label: "Decidida", tone: "success" },
     SUPERSEDED: { label: "Substituída", tone: "neutral" },
+    UNDONE: { label: "Decisão desfeita", tone: "neutral" },
+  },
+  executionKind: {
+    REFUND: { label: "Reembolso", tone: "neutral" },
+    EXTRA_CHARGE: { label: "Cobrança adicional", tone: "neutral" },
+  },
+  refund: {
+    REQUESTED: { label: "Por aprovar", tone: "warning" },
+    APPROVED: { label: "Aprovado", tone: "info" },
+    PROCESSING: { label: "Em pagamento", tone: "info" },
+    PAID: { label: "Pago", tone: "success" },
+    REJECTED: { label: "Rejeitado", tone: "danger" },
+    CANCELLED: { label: "Anulado", tone: "neutral" },
   },
   decision: {
     REFUND: { label: "Devolver ao cliente", tone: "neutral" },
@@ -534,6 +571,8 @@ const OPERATION_LABELS: Record<WeightOperation, string> = {
   SET_MINIMUM: "Definir a taxa mínima da encomenda",
   REVIEW_WEIGHT_CORRECTION: "Aprovar ou rejeitar correcções de peso",
   DECIDE_SETTLEMENT: "Decidir diferenças sobre valores já pagos",
+  EXECUTE_SETTLEMENT: "Criar o reembolso ou a cobrança adicional de uma diferença",
+  APPROVE_WEIGHT_REFUND: "Aprovar, rejeitar ou anular reembolsos de diferenças de peso",
   REVIEW_TRANSFER: "Confirmar ou rejeitar transferências",
   RECORD_COUNTER_PAYMENT: "Registar pagamentos ao balcão",
   MANAGE_CHARGES: "Criar ou cancelar cobranças",
@@ -1014,7 +1053,7 @@ export function waiverActions(view: Pick<WeightOrderView, "allowedOperations" | 
 // aprovam ou rejeitam a correcção de um pacote já pago (quem pediu nunca); a diferença líquida da encomenda é decidida
 // pelas Finanças — reembolso, cobrança adicional ou absorção — e quem a causou nunca decide. Quem aprovou a correcção
 // pode decidir a diferença (decisão 16); a absorção não tem limite (decisão 17). O reembolso e a cobrança adicional
-// ficam «por executar» até à fase 3.8. O painel só ajuda a preencher; o backend volta a verificar tudo.
+// executam-se depois, por botão à parte (fase 3.8). O painel só ajuda a preencher; o backend volta a verificar tudo.
 
 /** Rejeitar uma correcção: motivo de 5 ou mais (10 para o SUPER_ADMIN). */
 export const CORRECTION_REJECT_MIN = 5;
@@ -1112,5 +1151,62 @@ export function financeReviewActions(view: Pick<WeightOrderView, "allowedOperati
       Boolean(correction) && item.status === "PENDING_APPROVAL" && !samePerson(item.requestedBy, me),
     decideReview: (item: Pick<WeightReviewView, "status" | "triggeredBy">) =>
       Boolean(settlement) && item.status === "PENDING" && !samePerson(item.triggeredBy, me),
+  };
+}
+
+// ───────────────────────────── fase 3.8: executar as diferenças decididas ─────────────────────────────
+// Regras do backend (WeightSettlementExecutionService, decisões 19–22): botão à parte, uma só execução por decisão.
+// Reembolso: só do que entrou e foi reconciliado; aprova OUTRA pessoa das Finanças (sem auto-aprovação, sem ADMIN; o
+// SUPER_ADMIN com motivo) na ficha financeira. Cobrança adicional: cobrança por peso normal com a diferença; enquanto
+// não estiver paga, os pacotes no armazém não são levantados nem entregues. Reembolso rejeitado/anulado ou cobrança
+// adicional cancelada desfaz a decisão e a diferença volta a «por decidir».
+
+/** Criar o reembolso de uma diferença decidida como reembolso — JSON {note?}. */
+export function weightSettlementRefundPath(reviewId: string | number) {
+  return `${WEIGHT_API}/settlement-reviews/${idOrThrow(reviewId)}/refund`;
+}
+
+/** Criar a cobrança adicional de uma diferença decidida como cobrança adicional — JSON {note?}. */
+export function weightSettlementExtraChargePath(reviewId: string | number) {
+  return `${WEIGHT_API}/settlement-reviews/${idOrThrow(reviewId)}/extra-charge`;
+}
+
+export type WeightExecutionResult = {
+  reviewId: number;
+  kind: WeightExecutionKind;
+  id: number;
+  number: number | null;
+  status: string;
+  amountMzn: Money;
+};
+
+/** Execução que ainda conta (no máximo uma, garantido pelo backend). */
+export function activeExecution(review: Pick<WeightReviewView, "executions">): WeightExecutionView | null {
+  return (review.executions ?? []).find((execution) => execution.active) ?? null;
+}
+
+/** Tipo de execução que a decisão pede (null para a absorção ou sem decisão). */
+export function executionKindFor(decision: SettlementDecision | null): WeightExecutionKind | null {
+  if (decision === "REFUND") return "REFUND";
+  if (decision === "EXTRA_CHARGE") return "EXTRA_CHARGE";
+  return null;
+}
+
+/** Decidida como reembolso ou cobrança adicional e ainda sem execução activa: aparece «por executar». */
+export function awaitingExecution(review: Pick<WeightReviewView, "status" | "decision" | "executions">) {
+  return review.status === "DECIDED" && executionKindFor(review.decision) !== null && activeExecution(review) === null;
+}
+
+/** Estado de uma execução, com a etiqueta do grupo certo (reembolso ou cobrança). */
+export function executionStatus(execution: Pick<WeightExecutionView, "kind" | "status">): Meta {
+  return weightStatus(execution.kind === "EXTRA_CHARGE" ? "charge" : "refund", execution.status);
+}
+
+/** Botão «Criar reembolso» / «Criar cobrança adicional»: Finanças (ou SUPER_ADMIN, excepcional), uma só vez. */
+export function settlementExecutionActions(view: Pick<WeightOrderView, "allowedOperations">) {
+  const execute = allowedOperation(view, "EXECUTE_SETTLEMENT");
+  return {
+    exceptional: Boolean(execute?.exceptional),
+    execute: (review: Pick<WeightReviewView, "status" | "decision" | "executions">) => Boolean(execute) && awaitingExecution(review),
   };
 }

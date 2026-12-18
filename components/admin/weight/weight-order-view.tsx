@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 
 import {
@@ -97,6 +98,10 @@ import {
   weightAuthorizeWaiverPath,
   weightRejectCorrectionPath,
   weightSettlementDecisionPath,
+  weightSettlementExtraChargePath,
+  weightSettlementRefundPath,
+  settlementExecutionActions,
+  awaitingExecution,
   weightRejectWaiverPath,
   weightRequestWaiverPath,
   type WeightChargeResult,
@@ -104,6 +109,7 @@ import {
   type WeightCorrectionResult,
   type WeightCorrectionView,
   type WeightReviewView,
+  type WeightExecutionResult,
   type SettlementDecision,
   type WeightDueChargeView,
   type WeightOrderView as OrderView,
@@ -758,7 +764,7 @@ function decideSettlementDialog(review: WeightReviewView, exceptional: boolean, 
     title: "Decidir a diferença",
     message: [
       `Diferença de ${money(review.differenceMzn)}${direction === "positive" ? ": o cliente pagou a menos" : direction === "negative" ? ": o cliente pagou a mais" : ""}.`,
-      "Nada é cobrado nem devolvido agora: o reembolso ou a cobrança adicional ficam por executar numa fase seguinte.",
+      "Nada é cobrado nem devolvido agora: depois de decidir, o reembolso ou a cobrança adicional criam-se com um botão à parte.",
       "Quem causou a diferença não a pode decidir.",
       exceptional ? "Como SUPER_ADMIN, a justificação serve de motivo da intervenção." : "",
     ]
@@ -779,6 +785,61 @@ function decideSettlementDialog(review: WeightReviewView, exceptional: boolean, 
         onDone(decision);
       } catch (failure) {
         throw new Error(weightWriteErrorMessage(failure, "Não foi possível guardar a decisão."));
+      }
+    },
+  };
+}
+
+/**
+ * Fase 3.8: executar uma diferença decidida, uma só vez — criar o reembolso (aprovado depois por OUTRA pessoa das
+ * Finanças, na ficha financeira) ou a cobrança adicional (bloqueia o levantamento e a entrega até ser paga).
+ */
+function executeSettlementDialog(review: WeightReviewView, exceptional: boolean, onDone: (result: WeightExecutionResult) => void): ActionRequest {
+  const refund = review.decision === "REFUND";
+  const amount = money(String(Math.abs(Number(review.differenceMzn ?? 0)).toFixed(2)));
+  const min = interventionMin(exceptional);
+  return {
+    title: refund ? "Criar o reembolso" : "Criar a cobrança adicional",
+    message: [
+      refund
+        ? `Vai pedir o reembolso de ${amount} ao cliente. Só se devolve o que já entrou e foi reconciliado.`
+        : `Vai criar uma cobrança de ${amount} ao cliente (diferença de peso).`,
+      refund
+        ? "Depois, outra pessoa das Finanças aprova na ficha financeira (sem auto-aprovação) e o cliente confirma para onde quer receber."
+        : "Enquanto não estiver paga, os pacotes que estão no armazém não são levantados nem entregues.",
+      refund
+        ? "Se o reembolso for rejeitado ou anulado, a diferença volta a «por decidir»."
+        : "Se a cobrança for cancelada, a diferença volta a «por decidir».",
+      exceptional ? "Como SUPER_ADMIN, indique o motivo da intervenção." : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+    confirmLabel: refund ? "Criar reembolso" : "Criar cobrança adicional",
+    fields: [
+      {
+        name: "note",
+        label: exceptional ? "Motivo da intervenção" : "Nota (opcional)",
+        kind: "textarea",
+        required: min > 0,
+        maxLength: 1000,
+        hint: min > 0 ? `Mínimo ${min} caracteres. Fica na auditoria.` : "Fica na auditoria.",
+      },
+    ],
+    submit: async (values) => {
+      let note: string | undefined;
+      if (min > 0) {
+        const checked = requiredReason(values.note, `Indique o motivo da intervenção (mínimo ${min} caracteres).`, min);
+        if (checked.error) throw new Error(checked.error);
+        note = checked.value;
+      } else {
+        note = String(values.note ?? "").trim() || undefined;
+      }
+      try {
+        const path = (refund ? weightSettlementRefundPath : weightSettlementExtraChargePath)(review.id);
+        const result = await billingWrite<WeightExecutionResult>(path, "POST", note ? { note } : {});
+        onDone(result);
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, refund ? "Não foi possível criar o reembolso." : "Não foi possível criar a cobrança adicional."));
       }
     },
   };
@@ -807,6 +868,7 @@ type Actions = {
   decideWaiver: (waiver: WeightWaiverView, authorize: boolean) => void;
   reviewCorrection: (correction: WeightCorrectionView, approve: boolean) => void;
   decideSettlement: (review: WeightReviewView) => void;
+  executeSettlement: (review: WeightReviewView) => void;
   /** Email de quem está ligado: esconde a decisão a quem pediu (o backend recusa sempre). */
   me: string | null;
 };
@@ -921,7 +983,17 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
             setNotice(
               decision === "ABSORB"
                 ? "Diferença decidida: a ShopeeMz assume."
-                : `Diferença decidida: ${decision === "REFUND" ? "devolver ao cliente" : "cobrar ao cliente"} (fica por executar).`,
+                : `Diferença decidida: ${decision === "REFUND" ? "devolver ao cliente" : "cobrar ao cliente"}. Falta criar o ${decision === "REFUND" ? "reembolso" : "cobrança adicional"} (botão na revisão).`,
+            ),
+          ),
+        ),
+      executeSettlement: (review) =>
+        open(
+          executeSettlementDialog(review, settlementExecutionActions(view).exceptional, (result) =>
+            setNotice(
+              result?.kind === "REFUND"
+                ? `Reembolso n.º ${result.number ?? "--"} criado (por aprovar). A aprovação e o pagamento fazem-se na ficha financeira.`
+                : `Cobrança adicional n.º ${result?.number ?? "--"} criada: os pacotes no armazém só saem depois de paga.`,
             ),
           ),
         ),
@@ -1593,6 +1665,7 @@ function FinanceSection({ view, actions }: { view: OrderView; actions: Actions }
   const position = finance.position;
   const direction = signedDifference(position.differenceMzn);
   const allowed = financeReviewActions(view, actions.me);
+  const execution = settlementExecutionActions(view);
   return (
     <Section title="Finanças (interno)" description="Posição da encomenda, revisões de diferenças e correcções de peso.">
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -1629,6 +1702,42 @@ function FinanceSection({ view, actions }: { view: OrderView; actions: Actions }
                 {review.decidedBy ? ` · decidida por ${review.decidedBy} em ${dateTime(review.decidedAt)}` : ""}
                 {review.decisionNote ? ` · ${review.decisionNote}` : ""}
               </p>
+              {review.undoneAt ? (
+                <p className="mt-1 text-[var(--color-text-secondary)]">
+                  Decisão desfeita por {text(review.undoneBy ?? null)} em {dateTime(review.undoneAt)} · {text(review.undoneReason ?? null)}
+                </p>
+              ) : null}
+              {(review.executions ?? []).length > 0 ? (
+                <ul className="mt-1 space-y-1">
+                  {(review.executions ?? []).map((item) => (
+                    <li key={`${item.kind}-${item.id}`} className="flex flex-wrap items-center gap-2">
+                      <WeightPill group="executionKind" code={item.kind} />
+                      <span>n.º {item.number ?? "--"} · {money(item.amountMzn)}</span>
+                      <WeightPill group={item.kind === "EXTRA_CHARGE" ? "charge" : "refund"} code={item.status} />
+                      <span className="text-[var(--color-text-secondary)]">
+                        {text(item.createdBy)} · {dateTime(item.createdAt)}
+                      </span>
+                      {item.kind === "REFUND" && item.active ? (
+                        <Link className="text-[var(--color-primary)] underline" href={`/admin/finance/orders/${view.orderId}`}>
+                          Aprovar e pagar na ficha financeira
+                        </Link>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              {awaitingExecution(review) ? (
+                <p className="mt-1 font-semibold text-[#C2410C]">
+                  Por executar: {review.decision === "REFUND" ? "falta criar o reembolso" : "falta criar a cobrança adicional (os pacotes no armazém não saem até ser paga)"}.
+                </p>
+              ) : null}
+              {execution.execute(review) ? (
+                <div className="mt-2 flex flex-wrap gap-2 border-t border-[var(--color-border)] pt-2">
+                  <button type="button" className={`${primaryButton} min-h-11 px-4 text-sm`} onClick={() => actions.executeSettlement(review)}>
+                    {review.decision === "REFUND" ? "Criar reembolso" : "Criar cobrança adicional"}
+                  </button>
+                </div>
+              ) : null}
               {allowed.decideReview(review) ? (
                 <div className="mt-2 flex flex-wrap gap-2 border-t border-[var(--color-border)] pt-2">
                   <button type="button" className={`${primaryButton} min-h-11 px-4 text-sm`} onClick={() => actions.decideSettlement(review)}>
@@ -1695,7 +1804,7 @@ function FinanceSection({ view, actions }: { view: OrderView; actions: Actions }
         />
       </div>
       <div className="mt-4">
-        <AdminBanner message="Uma diferença decidida como reembolso ou cobrança adicional fica por executar: a execução chega numa fase seguinte." />
+        <AdminBanner message="Uma diferença decidida como reembolso ou cobrança adicional executa-se com o botão da revisão, uma só vez. Se o reembolso for rejeitado ou anulado, ou a cobrança adicional cancelada, a diferença volta a «por decidir»." />
       </div>
     </Section>
   );

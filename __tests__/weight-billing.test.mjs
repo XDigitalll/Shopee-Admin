@@ -145,6 +145,8 @@ test("proxy da cobranca por peso: so as escritas aprovadas (fase 2 e 3.1 a 3.4)"
     "corrections/6/approve",
     "corrections/6/reject",
     "settlement-reviews/2/decision",
+    "settlement-reviews/2/refund",
+    "settlement-reviews/2/extra-charge",
   ];
   for (const path of writes) {
     assert.equal(resolveWeightBackendPath("POST", seg(path)), `/admin/weight/${path}`, path);
@@ -191,6 +193,10 @@ test("proxy da cobranca por peso: so as escritas aprovadas (fase 2 e 3.1 a 3.4)"
     "settlement-reviews/2",
     "settlement-reviews/2/approve",
     "settlement-reviews/abc/decision",
+    "settlement-reviews/abc/refund",
+    "settlement-reviews/2/refunds",
+    "settlement-reviews/2/extra-charges",
+    "settlement-reviews/2/execute",
     "payments/3",
     "payments/3/proof",
     "payments/3/delete",
@@ -463,7 +469,10 @@ test("modulo de peso: so as escritas aprovadas, sempre por billingWrite (chave d
     "billingWrite((authorize ? weightAuthorizeWaiverPath : weightRejectWaiverPath)(waiver.id)",
     "billingWrite((approve ? weightApproveCorrectionPath : weightRejectCorrectionPath)(correction.id)",
     "billingWrite(weightSettlementDecisionPath(review.id)",
+    "billingWrite<WeightExecutionResult>(path",
   ].sort());
+  // A única escrita por variável: o caminho vem sempre de um dos dois construtores da fase 3.8.
+  assert.match(view, /const path = \(refund \? weightSettlementRefundPath : weightSettlementExtraChargePath\)\(review\.id\);/);
   assert.match(view, /billingWrite<WeightPackageReceived>\(weightReceivePackagePath\(orderId\), "POST", form\)/);
   // O codigo de levantamento e do cliente: o painel nunca o mostra.
   assert.doesNotMatch(read("components/admin/weight/weight-order-view.tsx"), /pickupCode/);
@@ -1025,4 +1034,75 @@ test("fase 3.5: dialogos e filas no painel (motivo do SUPER_ADMIN, nada executad
   assert.match(overview, /canPerform\(profile, WEIGHT_FINANCE_QUEUE_READERS\)/);
   assert.match(overview, /useWeightResource<WeightPendingCorrectionView\[\]>\(weightPendingCorrectionsPath\)/);
   assert.match(overview, /useWeightResource<WeightPendingReviewView\[\]>\(weightPendingReviewsPath\)/);
+});
+
+// ───────────────────────────── fase 3.8: executar as diferenças decididas ─────────────────────────────
+
+test("fase 3.8: criar reembolso ou cobranca adicional so Financas, decidida, uma so vez", async () => {
+  const w = await import("../lib/admin/weight-billing.ts");
+  assert.equal(w.weightSettlementRefundPath(7), "/api/admin/weight/settlement-reviews/7/refund");
+  assert.equal(w.weightSettlementExtraChargePath("7"), "/api/admin/weight/settlement-reviews/7/extra-charge");
+  assert.throws(() => w.weightSettlementRefundPath("7/../x"));
+  const fin = w.settlementExecutionActions(OPS("EXECUTE_SETTLEMENT"));
+  const decided = (decision, executions = []) => ({ status: "DECIDED", decision, executions });
+  assert.equal(fin.execute(decided("REFUND")), true);
+  assert.equal(fin.execute(decided("EXTRA_CHARGE")), true);
+  // A absorção não tem execução; pendente, substituída ou desfeita também não.
+  assert.equal(fin.execute(decided("ABSORB")), false);
+  for (const status of ["PENDING", "SUPERSEDED", "UNDONE"]) {
+    assert.equal(fin.execute({ status, decision: "REFUND", executions: [] }), false, status);
+  }
+  // Decisão 19: uma só execução activa; uma anulada (histórico) não conta.
+  const active = { kind: "REFUND", id: 1, number: 1, status: "REQUESTED", amountMzn: "850.00", active: true };
+  assert.equal(fin.execute(decided("REFUND", [active])), false);
+  assert.equal(fin.execute(decided("REFUND", [{ ...active, status: "CANCELLED", active: false }])), true);
+  assert.equal(w.awaitingExecution(decided("EXTRA_CHARGE")), true);
+  assert.equal(w.awaitingExecution(decided("EXTRA_CHARGE", [{ ...active, kind: "EXTRA_CHARGE" }])), false);
+  assert.equal(w.activeExecution(decided("REFUND", [active])).id, 1);
+  // Sem a operação (ADMIN, operação): nada. SUPER_ADMIN: excepcional.
+  assert.equal(w.settlementExecutionActions(OPS()).execute(decided("REFUND")), false);
+  const sa = w.settlementExecutionActions({ allowedOperations: [{ operation: "EXECUTE_SETTLEMENT", label: "x", exceptional: true }] });
+  assert.equal(sa.exceptional, true);
+  // Etiquetas: item, estado desfeito, estados do reembolso e da cobrança.
+  assert.equal(w.weightStatus("item", "SETTLEMENT").label, "Diferença de peso");
+  assert.equal(w.weightStatus("review", "UNDONE").label, "Decisão desfeita");
+  assert.equal(w.executionStatus({ kind: "REFUND", status: "REQUESTED" }).label, "Por aprovar");
+  assert.equal(w.executionStatus({ kind: "EXTRA_CHARGE", status: "AWAITING_PAYMENT" }).label, "A aguardar pagamento");
+  assert.equal(w.operationLabel({ operation: "APPROVE_WEIGHT_REFUND", label: "x", exceptional: false }),
+    "Aprovar, rejeitar ou anular reembolsos de diferenças de peso");
+});
+
+test("fase 3.8: reembolso de diferenca de peso na ficha financeira (decisao 20)", async () => {
+  const billing = await import("../lib/admin/billing.ts");
+  const refund = (extra) => ({ id: 1, refundNo: 1, reasonType: "WEIGHT_SETTLEMENT", status: "REQUESTED", requestedBy: "fin@x.mz",
+    attempts: [], destination: null, selfApproval: false, postReviewDueAt: null, postReviewedBy: null, approvedBy: null, ...extra });
+  assert.equal(billing.reasonLabel("WEIGHT_SETTLEMENT"), "Diferença de peso");
+  // Outra pessoa das Finanças aprova; quem pediu só rejeita ou anula.
+  assert.deepEqual(billing.refundActions(refund(), "fin2@x.mz", ["FINANCE_MANAGER"]), ["approve", "reject", "cancel"]);
+  assert.deepEqual(billing.refundActions(refund(), "fin@x.mz", ["FINANCE_MANAGER"]), ["reject", "cancel"]);
+  // O ADMIN não aprova, não rejeita nem anula um reembolso de peso.
+  assert.deepEqual(billing.refundActions(refund(), "admin@x.mz", ["ADMIN"]), []);
+  assert.deepEqual(billing.refundActions(refund({ status: "APPROVED" }), "admin@x.mz", ["ADMIN"]), []);
+  // SUPER_ADMIN: intervenção (com motivo no diálogo).
+  assert.equal(billing.weightRefundMode(["SUPER_ADMIN"]), "intervention");
+  assert.equal(billing.weightRefundMode(["FINANCE_MANAGER", "SUPER_ADMIN"]), "routine");
+  assert.equal(billing.weightRefundMode(["ADMIN"]), null);
+  assert.deepEqual(billing.refundActions(refund(), "sa@x.mz", ["SUPER_ADMIN"]), ["approve", "reject", "cancel"]);
+  // Os outros reembolsos mantêm as regras de sempre (o ADMIN continua a poder).
+  assert.deepEqual(billing.refundActions(refund({ reasonType: "OTHER" }), "admin@x.mz", ["ADMIN"]), ["approve", "reject", "cancel"]);
+  const view = read("components/admin/billing/finance-order-view.tsx");
+  assert.match(view, /refundActions\(refund, actor, roles\)/);
+  // Sem auto-aprovação: o pedido de um reembolso de peso envia sempre selfApproval: false.
+  assert.match(view, /isWeightSettlementRefund\(refund\)\) \{[\s\S]*?selfApproval: false, note: values\.note[\s\S]*?return;/);
+});
+
+test("fase 3.8: botoes e estado da execucao na revisao; aviso de pacotes bloqueados", () => {
+  const view = read("components/admin/weight/weight-order-view.tsx");
+  assert.match(view, /executeSettlementDialog\(review, settlementExecutionActions\(view\)\.exceptional/);
+  assert.match(view, /execution\.execute\(review\)/);
+  assert.match(view, /Criar reembolso/);
+  assert.match(view, /Criar cobrança adicional/);
+  assert.match(view, /os pacotes que estão no armazém não são levantados nem entregues/);
+  assert.match(view, /href=\{`\/admin\/finance\/orders\/\$\{view\.orderId\}`\}/);
+  assert.doesNotMatch(view, /a execução chega numa fase seguinte/);
 });

@@ -189,6 +189,10 @@ export type AdminRefund = {
   destination: RefundDestination | null;
   attempts: RefundAttempt[];
   relatedRefundId: number | null;
+  /** Fase 3.8: componente "peso" (só nos reembolsos WEIGHT_SETTLEMENT). Opcional: backends antigos não o enviam. */
+  weightAmount?: Money;
+  /** Fase 3.8: revisão da diferença de peso que o reembolso executa. */
+  weightSettlementReviewId?: number | null;
 };
 
 export type RefundBalance = { received: Money; reserved: Money; paid: Money; available: Money };
@@ -381,6 +385,7 @@ const REASON_LABELS: Record<string, string> = {
   PRICE_DECREASE: "Descida de preço antes da compra",
   DELIVERY_FEE_EXCEPTION: "Excepção de taxa de entrega",
   OTHER: "Outro (adicional)",
+  WEIGHT_SETTLEMENT: "Diferença de peso",
   LINE_PRICE_INCREASE: "Subida de preço do fornecedor",
   GOODS: "Bens",
   DELIVERY: "Entrega",
@@ -433,7 +438,37 @@ export function openAttempt(refund: Pick<AdminRefund, "attempts">) {
   return (refund.attempts ?? []).find((attempt) => attempt.status === "PROCESSING" || attempt.status === "UNCERTAIN") ?? null;
 }
 
-export function refundActions(refund: AdminRefund, actorEmail: string | null | undefined): RefundAction[] {
+/** Fase 3.8: reembolso de uma diferença de peso (criado a partir da revisão na encomenda por peso). */
+export function isWeightSettlementRefund(refund: Pick<AdminRefund, "reasonType">) {
+  return refund.reasonType === "WEIGHT_SETTLEMENT";
+}
+
+/**
+ * Fase 3.8 (decisão 20) — quem aprova, rejeita ou anula um reembolso de diferença de peso: as Finanças ("routine"); o
+ * SUPER_ADMIN só como intervenção, com motivo ("intervention"); o ADMIN e os restantes não (null). Nunca auto-aprovado.
+ */
+export function weightRefundMode(roles: readonly string[]): WeightReconcileMode {
+  if (roles.includes("FINANCE_MANAGER")) return "routine";
+  if (roles.includes("SUPER_ADMIN")) return "intervention";
+  return null;
+}
+
+/**
+ * Acções de um reembolso. Com {@code roles}, um reembolso de diferença de peso segue a decisão 20 (sem ADMIN; quem pediu
+ * não aprova). Sem {@code roles}, as regras de sempre.
+ */
+export function refundActions(refund: AdminRefund, actorEmail: string | null | undefined, roles?: readonly string[]): RefundAction[] {
+  const base = baseRefundActions(refund, actorEmail);
+  if (!roles || !isWeightSettlementRefund(refund)) return base;
+  const mode = weightRefundMode(roles);
+  return base.filter((action) => {
+    if (action === "approve") return mode !== null && !sameActor(refund.requestedBy, actorEmail);
+    if (action === "reject" || action === "cancel") return mode !== null;
+    return true;
+  });
+}
+
+function baseRefundActions(refund: AdminRefund, actorEmail: string | null | undefined): RefundAction[] {
   const actions: RefundAction[] = [];
   const attempt = openAttempt(refund);
   const destinationConfirmed = refund.destination?.status === "CONFIRMED";
