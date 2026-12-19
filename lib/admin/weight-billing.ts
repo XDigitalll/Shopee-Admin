@@ -16,6 +16,8 @@ import type { Money } from "./billing";
 export type PackagePhysicalStatus = "RECEIVED" | "VOIDED";
 export type PackageBillingStatus = "UNBILLED" | "IN_CHARGE" | "PAID" | "PAYMENT_WAIVED";
 export type PackagePickupStatus = "AWAITING_PICKUP" | "PICKED_UP";
+/** Fase 3.7: como os pacotes saíram do armazém. */
+export type PackagePickupKind = "COUNTER" | "HOME_DELIVERY";
 export type PackagePhotoKind = "ORIGINAL" | "CORRECTION";
 export type WeightChargeStatus = "AWAITING_PAYMENT" | "PAYMENT_SUBMITTED" | "PAID" | "CANCELLED";
 export type WeightChargeItemType = "PACKAGE" | "MINIMUM_TOP_UP" | "SETTLEMENT";
@@ -55,7 +57,8 @@ export type WeightOperation =
   | "REGISTER_CHARGE_REQUEST"
   | "RECORD_COURIER_PAYMENT"
   | "VOID_WEIGHT_PAYMENT"
-  | "RESOLVE_COURIER_SHORTFALL";
+  | "RESOLVE_COURIER_SHORTFALL"
+  | "REGENERATE_PICKUP_CODE";
 
 /** OrderStatus do backend (conjunto grande, partilhado com as encomendas): mantido como texto. */
 export type OrderStatusCode = string;
@@ -167,6 +170,14 @@ export type WeightPickupView = {
   exceptional: boolean | null;
   exceptionAuthorizedBy: string | null;
   exceptionReason: string | null;
+  /** Fase 3.7: balcão ou domicílio (ausente em respostas antigas). */
+  kind?: PackagePickupKind | null;
+  /** Fase 3.7: estafeta que entregou ao domicílio. */
+  courierName?: string | null;
+  /** Fase 3.7: falso quando quem levantou no balcão não era o cliente (só para quem vê o histórico). */
+  recipientIsCustomer?: boolean | null;
+  /** Fase 3.7: só os 3 últimos caracteres do documento (o número completo nunca sai do backend). */
+  documentMasked?: string | null;
 };
 
 export type WeightDeliveryView = {
@@ -588,6 +599,7 @@ const OPERATION_LABELS: Record<WeightOperation, string> = {
   RECORD_COURIER_PAYMENT: "Registar dinheiro recebido pelo estafeta",
   VOID_WEIGHT_PAYMENT: "Anular pagamentos confirmados por engano",
   RESOLVE_COURIER_SHORTFALL: "Resolver faltas de dinheiro do estafeta",
+  REGENERATE_PICKUP_CODE: "Gerar um código de levantamento novo (a pedido do cliente)",
 };
 
 /** Etiqueta da operação; uma operação nova do backend usa o texto que o backend enviou. */
@@ -1208,5 +1220,101 @@ export function settlementExecutionActions(view: Pick<WeightOrderView, "allowedO
   return {
     exceptional: Boolean(execute?.exceptional),
     execute: (review: Pick<WeightReviewView, "status" | "decision" | "executions">) => Boolean(execute) && awaitingExecution(review),
+  };
+}
+
+// ───────────────────────────── fase 3.7: levantamento no balcão e código novo ─────────────────────────────
+// Regras do backend (PackagePickupService): no balcão, sempre nome + código; se quem levanta não é o cliente, também o
+// nº do documento (BI ou outro: 5 a 30 letras e algarismos; espaços, pontos e traços são limpos). Só saem pacotes
+// pagos ou dispensados, e nenhum com uma cobrança adicional por pagar. O código novo (Apoio ao Cliente, com motivo)
+// anula o antigo; quem o gera não o vê. A entrega ao domicílio é marcada pela confirmação do estafeta (não aqui).
+
+export const PICKUP_KIND_LABELS: Record<PackagePickupKind, string> = {
+  COUNTER: "Balcão",
+  HOME_DELIVERY: "Domicílio",
+};
+
+/** Nome de quem levanta: pelo menos 3 caracteres. */
+export const PICKUP_NAME_MIN = 3;
+/** Motivo do código novo (Apoio ao Cliente). */
+export const REGENERATE_REASON_MIN = 10;
+
+/** Levantamento no balcão (operação) — JSON {packageIds, recipientName, pickupCode, notCustomer, document}. */
+export function weightPickupPath(orderId: string | number) {
+  return `${WEIGHT_API}/orders/${idOrThrow(orderId)}/pickups`;
+}
+
+/** Código de levantamento novo (Apoio ao Cliente) — JSON {reason}. */
+export function weightRegeneratePickupCodePath(orderId: string | number) {
+  return `${WEIGHT_API}/orders/${idOrThrow(orderId)}/pickup-code/regenerate`;
+}
+
+export type WeightPickupResult = { pickupId: number; kind: PackagePickupKind; packageCount: number; exceptional: boolean };
+export type WeightPickupCodeRegenerated = { orderId: number; regenerated: boolean };
+
+/** Pacotes que podem sair no balcão: o backend marca-os como prontos (activos, por levantar, pagos ou dispensados). */
+export function pickablePackages(view: Pick<WeightOrderView, "packages">) {
+  return (view.packages ?? []).filter((pkg) => pkg.readyForPickup === true && pkg.pickupStatus === "AWAITING_PICKUP");
+}
+
+/** Nº do documento como o backend o guarda: sem espaços, pontos, traços nem barras; maiúsculas. */
+export function normalizePickupDocument(value: string | null | undefined) {
+  return String(value ?? "").replace(/[\s./-]/g, "").toUpperCase();
+}
+
+/** Erro do nº do documento (ou null): 5 a 30 letras e algarismos depois de limpo. */
+export function pickupDocumentError(value: string | null | undefined) {
+  return /^[A-Z0-9]{5,30}$/.test(normalizePickupDocument(value))
+    ? null
+    : "Indique o número do documento (BI ou outro) de quem levanta: 5 a 30 letras e algarismos.";
+}
+
+/** Código como o cliente o mostra: 8 caracteres, sem espaços, maiúsculas (o backend confere). */
+export function normalizePickupCode(value: string | null | undefined) {
+  return String(value ?? "").replace(/\s/g, "").toUpperCase();
+}
+
+/**
+ * Pedido do levantamento no balcão a partir dos campos do diálogo ("pkg_<id>", "recipient", "code", "notCustomer",
+ * "document"): valida como o backend e devolve o corpo JSON, ou o erro a mostrar no próprio diálogo.
+ */
+export function pickupRequest(values: Record<string, string>):
+  | { error: string }
+  | { body: { packageIds: number[]; recipientName: string; pickupCode: string; notCustomer: boolean; document: string | null } } {
+  const packageIds = selectedPackageIds(values);
+  if (packageIds.length === 0) return { error: "Escolha pelo menos um pacote." };
+  const recipientName = String(values.recipient ?? "").trim();
+  if (recipientName.length < PICKUP_NAME_MIN) {
+    return { error: `Indique o nome de quem levanta (mínimo ${PICKUP_NAME_MIN} caracteres).` };
+  }
+  const code = normalizePickupCode(values.code);
+  if (!code) return { error: "Indique o código de levantamento." };
+  const notCustomer = values.notCustomer === "true";
+  if (notCustomer) {
+    const documentError = pickupDocumentError(values.document);
+    if (documentError) return { error: documentError };
+  }
+  return {
+    body: { packageIds, recipientName, pickupCode: code, notCustomer, document: notCustomer ? normalizePickupDocument(values.document) : null },
+  };
+}
+
+/** Texto do tipo de levantamento para a lista (o backend antigo não envia o tipo: balcão). */
+export function pickupKindLabel(pickup: Pick<WeightPickupView, "kind" | "courierName">) {
+  if (pickup.kind === "HOME_DELIVERY") {
+    return pickup.courierName ? `Domicílio · estafeta ${pickup.courierName}` : "Domicílio";
+  }
+  return "Balcão";
+}
+
+/**
+ * Botões dos levantamentos:
+ * - entregar no balcão: quem tem HAND_OVER_PACKAGES e há pacotes prontos;
+ * - código novo: quem tem REGENERATE_PICKUP_CODE (Apoio ao Cliente) e a encomenda já tem pacotes.
+ */
+export function pickupActions(view: Pick<WeightOrderView, "allowedOperations" | "packages">) {
+  return {
+    handOver: Boolean(allowedOperation(view, "HAND_OVER_PACKAGES")) && pickablePackages(view).length > 0,
+    regenerate: Boolean(allowedOperation(view, "REGENERATE_PICKUP_CODE")) && (view.packages ?? []).length > 0,
   };
 }

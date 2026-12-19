@@ -58,6 +58,8 @@ const WEIGHT_RULES: Record<WeightProxyMethod, RegExp[]> = {
     "settlement-reviews/:id/decision",
     "settlement-reviews/:id/refund",
     "settlement-reviews/:id/extra-charge",
+    "orders/:id/pickups",
+    "orders/:id/pickup-code/regenerate",
   ]),
 };
 

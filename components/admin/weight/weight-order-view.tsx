@@ -104,6 +104,15 @@ import {
   awaitingExecution,
   weightRejectWaiverPath,
   weightRequestWaiverPath,
+  REGENERATE_REASON_MIN,
+  pickablePackages,
+  pickupActions,
+  pickupKindLabel,
+  pickupRequest,
+  weightPickupPath,
+  weightRegeneratePickupCodePath,
+  type WeightPickupCodeRegenerated,
+  type WeightPickupResult,
   type WeightChargeResult,
   type WeightChargeView,
   type WeightCorrectionResult,
@@ -845,6 +854,75 @@ function executeSettlementDialog(review: WeightReviewView, exceptional: boolean,
   };
 }
 
+// ───────────────────────────── fase 3.7: levantamento no balcão e código novo ─────────────────────────────
+
+/**
+ * Entrega no balcão: pacotes prontos (pagos ou dispensados), nome e código de quem levanta; se não for o cliente, também
+ * o nº do documento. O backend confere o código e volta a verificar tudo.
+ */
+function pickupDialog(view: OrderView, onDone: (result: WeightPickupResult) => void): ActionRequest {
+  return {
+    title: "Entregar pacotes no balcão",
+    message:
+      "Escolha os pacotes que saem agora. Peça o código de levantamento ao cliente e confira o nome. Se quem levanta não for o cliente, registe também o número do documento (BI ou outro).",
+    confirmLabel: "Entregar pacotes",
+    fields: [
+      ...pickablePackages(view).map((pkg) => ({
+        name: `pkg_${pkg.id}`,
+        kind: "checkbox" as const,
+        label: [`Pacote #${pkg.packageNo}`, pkg.weightKg !== null ? formatKg(pkg.weightKg) : null, pkg.billingStatus === "PAYMENT_WAIVED" ? "dispensado" : "pago"]
+          .filter(Boolean)
+          .join(" · "),
+      })),
+      { name: "recipient", label: "Nome de quem levanta", kind: "text" as const, required: true, maxLength: 160 },
+      { name: "code", label: "Código de levantamento", kind: "text" as const, required: true, maxLength: 12, hint: "O cliente tem o código na sua conta (8 letras e algarismos)." },
+      { name: "notCustomer", label: "Quem levanta não é o cliente", kind: "checkbox" as const },
+      {
+        name: "document",
+        label: "Número do documento (BI ou outro)",
+        kind: "text" as const,
+        required: true,
+        maxLength: 40,
+        hint: "Só se guardam letras e algarismos; na página aparece apenas o fim do número.",
+        when: (values: Record<string, string>) => values.notCustomer === "true",
+      },
+    ],
+    submit: async (values) => {
+      const request = pickupRequest(values);
+      if ("error" in request) throw new Error(request.error);
+      try {
+        onDone(await billingWrite<WeightPickupResult>(weightPickupPath(view.orderId), "POST", request.body));
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível registar o levantamento."));
+      }
+    },
+  };
+}
+
+/** Apoio ao Cliente: código novo a pedido do cliente. O antigo deixa de valer; o código novo só aparece ao cliente. */
+function regenerateCodeDialog(view: OrderView, onDone: () => void): ActionRequest {
+  return {
+    title: "Gerar código de levantamento novo",
+    message:
+      "Use só a pedido do cliente (por exemplo, perdeu o código ou acha que outra pessoa o viu). O código actual deixa de funcionar de imediato. O novo código aparece apenas na conta do cliente; a equipa não o vê.",
+    confirmLabel: "Gerar código novo",
+    danger: true,
+    fields: [
+      { name: "reason", label: "Motivo", kind: "textarea" as const, required: true, maxLength: 300, hint: `Mínimo ${REGENERATE_REASON_MIN} caracteres. Fica no histórico da encomenda.` },
+    ],
+    submit: async (values) => {
+      const reason = requiredReason(values.reason, `Indique o motivo (mínimo ${REGENERATE_REASON_MIN} caracteres).`, REGENERATE_REASON_MIN);
+      if (reason.error) throw new Error(reason.error);
+      try {
+        await billingWrite<WeightPickupCodeRegenerated>(weightRegeneratePickupCodePath(view.orderId), "POST", { reason: reason.value });
+        onDone();
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível gerar o código novo."));
+      }
+    },
+  };
+}
+
 /** Acções da página (abrem o diálogo; o resultado aparece numa mensagem e a vista volta a ser consultada). */
 type Actions = {
   receive: () => void;
@@ -869,6 +947,8 @@ type Actions = {
   reviewCorrection: (correction: WeightCorrectionView, approve: boolean) => void;
   decideSettlement: (review: WeightReviewView) => void;
   executeSettlement: (review: WeightReviewView) => void;
+  handOver: () => void;
+  regenerateCode: () => void;
   /** Email de quem está ligado: esconde a decisão a quem pediu (o backend recusa sempre). */
   me: string | null;
 };
@@ -997,6 +1077,16 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
             ),
           ),
         ),
+      handOver: () =>
+        open(
+          pickupDialog(view, (result) =>
+            setNotice(
+              `${result.packageCount} pacote(s) entregue(s) no balcão.${result.exceptional ? " Inclui pacotes dispensados de pagamento (fica registado)." : ""}`,
+            ),
+          ),
+        ),
+      regenerateCode: () =>
+        open(regenerateCodeDialog(view, () => setNotice("Código novo gerado: o anterior deixou de valer. O cliente vê o novo código na sua conta."))),
       me: profile?.email ?? null,
     };
   }
@@ -1061,7 +1151,7 @@ function Body({ view, actions }: { view: OrderView; actions: Actions }) {
       <CourierCashSection view={view} actions={actions} />
       {view.charges ? <ChargesSection view={view} actions={actions} /> : null}
       {view.payments ? <PaymentsSection view={view} actions={actions} /> : null}
-      {view.pickups ? <PickupsSection view={view} /> : null}
+      {view.pickups ? <PickupsSection view={view} actions={actions} /> : null}
       {view.waivers ? <WaiversSection view={view} actions={actions} /> : null}
       {view.requests ? <RequestsSection view={view} actions={actions} /> : null}
       {view.finance ? <FinanceSection view={view} actions={actions} /> : null}
@@ -1456,10 +1546,30 @@ function PaymentsSection({ view, actions }: { view: OrderView; actions: Actions 
   );
 }
 
-function PickupsSection({ view }: { view: OrderView }) {
+function PickupsSection({ view, actions }: { view: OrderView; actions: Actions }) {
   const list = view.pickups!;
+  const allowed = pickupActions(view);
   return (
-    <Section title="Levantamentos">
+    <Section
+      title="Levantamentos"
+      description="No balcão: nome e código (e documento se não for o cliente). Ao domicílio: marcado quando o estafeta confirma a entrega."
+      action={
+        allowed.handOver || allowed.regenerate ? (
+          <div className="flex flex-wrap gap-2">
+            {allowed.handOver ? (
+              <button type="button" className={`${smallButton} min-h-11 px-4 text-sm`} onClick={actions.handOver}>
+                Entregar pacotes
+              </button>
+            ) : null}
+            {allowed.regenerate ? (
+              <button type="button" className={`${smallButton} min-h-11 px-4 text-sm`} onClick={actions.regenerateCode}>
+                Gerar código novo
+              </button>
+            ) : null}
+          </div>
+        ) : null
+      }
+    >
       {list.length === 0 ? (
         <EmptyNote>Ainda não houve levantamentos.</EmptyNote>
       ) : (
@@ -1467,8 +1577,11 @@ function PickupsSection({ view }: { view: OrderView }) {
           {list.map((pickup) => (
             <li key={pickup.id} className="rounded-2xl border border-[var(--color-border)] px-3 py-2">
               <span className="font-semibold">{dateTime(pickup.pickedUpAt)}</span> · {text(pickup.recipientName)} ·{" "}
-              {text(pickup.packageCount)} pacote(s)
-              {pickup.handedOverBy !== null ? <> · entregue por {text(pickup.handedOverBy)}</> : null}
+              {text(pickup.packageCount)} pacote(s) · {pickupKindLabel(pickup)}
+              {pickup.handedOverBy !== null && pickup.handedOverBy !== undefined ? <> · registado por {text(pickup.handedOverBy)}</> : null}
+              {pickup.recipientIsCustomer === false ? (
+                <> · não é o cliente{pickup.documentMasked ? <> (documento {pickup.documentMasked})</> : null}</>
+              ) : null}
               {pickup.exceptional ? (
                 <span className="ml-2">
                   <StatusPill status={null} label="Excepção" tone="warning" />

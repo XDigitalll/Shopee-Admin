@@ -147,6 +147,8 @@ test("proxy da cobranca por peso: so as escritas aprovadas (fase 2 e 3.1 a 3.4)"
     "settlement-reviews/2/decision",
     "settlement-reviews/2/refund",
     "settlement-reviews/2/extra-charge",
+    "orders/42/pickups",
+    "orders/42/pickup-code/regenerate",
   ];
   for (const path of writes) {
     assert.equal(resolveWeightBackendPath("POST", seg(path)), `/admin/weight/${path}`, path);
@@ -170,7 +172,11 @@ test("proxy da cobranca por peso: so as escritas aprovadas (fase 2 e 3.1 a 3.4)"
     "orders/42/reopen",
     "orders/42/reception",
     "orders/42/reception/close",
-    "orders/42/pickups",
+    "orders/42/pickups/1",
+    "orders/abc/pickups",
+    "orders/42/pickup-code",
+    "orders/42/pickup-code/new",
+    "pickups/1/undo",
     "orders/42/charges/9",
     "orders/42/charges/9/cancel",
     "charges/9",
@@ -470,6 +476,8 @@ test("modulo de peso: so as escritas aprovadas, sempre por billingWrite (chave d
     "billingWrite((approve ? weightApproveCorrectionPath : weightRejectCorrectionPath)(correction.id)",
     "billingWrite(weightSettlementDecisionPath(review.id)",
     "billingWrite<WeightExecutionResult>(path",
+    "billingWrite<WeightPickupResult>(weightPickupPath(view.orderId)",
+    "billingWrite<WeightPickupCodeRegenerated>(weightRegeneratePickupCodePath(view.orderId)",
   ].sort());
   // A única escrita por variável: o caminho vem sempre de um dos dois construtores da fase 3.8.
   assert.match(view, /const path = \(refund \? weightSettlementRefundPath : weightSettlementExtraChargePath\)\(review\.id\);/);
@@ -1105,4 +1113,61 @@ test("fase 3.8: botoes e estado da execucao na revisao; aviso de pacotes bloquea
   assert.match(view, /os pacotes que estão no armazém não são levantados nem entregues/);
   assert.match(view, /href=\{`\/admin\/finance\/orders\/\$\{view\.orderId\}`\}/);
   assert.doesNotMatch(view, /a execução chega numa fase seguinte/);
+});
+
+// ───────────────────────────── fase 3.7: levantamento no balcão e código novo ─────────────────────────────
+
+test("fase 3.7: levantamento no balcao com nome, codigo e documento quando nao e o cliente", async () => {
+  const w = await import("../lib/admin/weight-billing.ts");
+  assert.equal(w.weightPickupPath(42), "/api/admin/weight/orders/42/pickups");
+  assert.equal(w.weightRegeneratePickupCodePath("42"), "/api/admin/weight/orders/42/pickup-code/regenerate");
+  assert.throws(() => w.weightPickupPath("42/../x"));
+  // Só pacotes que o backend marcou como prontos (pagos ou dispensados, por levantar).
+  const view = {
+    ...OPS("HAND_OVER_PACKAGES"),
+    packages: [
+      PKG({ id: 1, readyForPickup: true, billingStatus: "PAID" }),
+      PKG({ id: 2, readyForPickup: false, billingStatus: "IN_CHARGE" }),
+      PKG({ id: 3, readyForPickup: true, billingStatus: "PAID", pickupStatus: "PICKED_UP" }),
+    ],
+  };
+  assert.deepEqual(w.pickablePackages(view).map((p) => p.id), [1]);
+  assert.equal(w.pickupActions(view).handOver, true);
+  assert.equal(w.pickupActions(view).regenerate, false);
+  assert.equal(w.pickupActions({ ...OPS(), packages: view.packages }).handOver, false);
+  assert.equal(w.pickupActions({ ...OPS("HAND_OVER_PACKAGES"), packages: [PKG({ readyForPickup: false })] }).handOver, false);
+  // O Apoio ao Cliente só gera o código novo.
+  const support = w.pickupActions({ ...OPS("REGENERATE_PICKUP_CODE"), packages: [PKG()] });
+  assert.deepEqual(support, { handOver: false, regenerate: true });
+  assert.equal(w.pickupActions({ ...OPS("REGENERATE_PICKUP_CODE"), packages: [] }).regenerate, false);
+  // Pedido: valida como o backend; documento só quando não é o cliente, limpo de espaços, pontos e traços.
+  assert.equal(w.pickupRequest({ recipient: "Maria", code: "ABCD2345" }).error, "Escolha pelo menos um pacote.");
+  assert.match(w.pickupRequest({ pkg_1: "true", recipient: "Ma", code: "ABCD2345" }).error, /nome/);
+  assert.match(w.pickupRequest({ pkg_1: "true", recipient: "Maria", code: " " }).error, /código/);
+  assert.match(w.pickupRequest({ pkg_1: "true", recipient: "Maria", code: "abcd2345", notCustomer: "true" }).error, /documento/);
+  assert.match(w.pickupRequest({ pkg_1: "true", recipient: "Maria", code: "abcd2345", notCustomer: "true", document: "12-3" }).error, /documento/);
+  assert.deepEqual(w.pickupRequest({ pkg_3: "true", pkg_1: "true", recipient: " Joao Vizinho ", code: "abcd 2345", notCustomer: "true", document: "12 3456-78.9a" }).body, {
+    packageIds: [1, 3], recipientName: "Joao Vizinho", pickupCode: "ABCD2345", notCustomer: true, document: "123456789A",
+  });
+  assert.deepEqual(w.pickupRequest({ pkg_1: "true", recipient: "Maria Teste", code: "ABCD2345", notCustomer: "false", document: "IGNORADO1" }).body, {
+    packageIds: [1], recipientName: "Maria Teste", pickupCode: "ABCD2345", notCustomer: false, document: null,
+  });
+  assert.equal(w.pickupDocumentError("AB 123"), null);
+  assert.equal(w.normalizePickupDocument("ab.12/34-5"), "AB12345");
+  // Lista: tipo e estafeta; respostas antigas sem tipo contam como balcão.
+  assert.equal(w.pickupKindLabel({ kind: "HOME_DELIVERY", courierName: "Estafeta Teste" }), "Domicílio · estafeta Estafeta Teste");
+  assert.equal(w.pickupKindLabel({ kind: "HOME_DELIVERY", courierName: null }), "Domicílio");
+  assert.equal(w.pickupKindLabel({}), "Balcão");
+  assert.equal(w.operationLabel({ operation: "REGENERATE_PICKUP_CODE", label: "x", exceptional: false }),
+    "Gerar um código de levantamento novo (a pedido do cliente)");
+});
+
+test("fase 3.7: a pagina nunca mostra o codigo nem o documento completo", () => {
+  const view = read("components/admin/weight/weight-order-view.tsx");
+  // O pedido é montado na biblioteca; a página só mostra o fim do documento que o backend envia.
+  assert.match(view, /billingWrite<WeightPickupResult>\(weightPickupPath\(view\.orderId\), "POST", request\.body\)/);
+  assert.match(view, /pickup\.documentMasked/);
+  assert.doesNotMatch(view, /recipientDocument/);
+  // O código novo do Apoio ao Cliente não volta na resposta nem aparece na página.
+  assert.match(view, /O novo código aparece apenas na conta do cliente/);
 });
