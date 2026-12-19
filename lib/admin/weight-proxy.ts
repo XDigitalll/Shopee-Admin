@@ -6,7 +6,7 @@
 // pagamentos, pagamento ao balcão, dinheiro do estafeta e faltas do estafeta (lista e resolver). Fase 3.6: dispensas de
 // pagamento (pedir, autorizar, rejeitar e fila das pendentes). Fase 3.5: aprovar/rejeitar correcções de pacotes já
 // pagos, decidir diferenças e as duas filas das Finanças. Fase 3.8: executar a decisão (criar o reembolso ou a cobrança
-// adicional). Tudo o resto (outro método, outro
+// adicional). Fase 3.11: filas dos comprovativos por validar e das cobranças paradas. Tudo o resto (outro método, outro
 // caminho, ids inválidos, segmentos estranhos) é recusado com 404 sem chegar ao backend.
 // A autorização efectiva é sempre do backend (SecurityConfig + @PreAuthorize + WeightVisibility).
 
@@ -30,6 +30,8 @@ const WEIGHT_RULES: Record<WeightProxyMethod, RegExp[]> = {
     "waivers/pending",
     "corrections/pending",
     "settlement-reviews/pending",
+    "payments/pending",
+    "charges/overdue",
   ]),
   POST: compile([
     "orders/:id/packages",

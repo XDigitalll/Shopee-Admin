@@ -8,11 +8,13 @@ import { ActionDialog, EmptyNote, Fact, Section, dateTime, money, primaryButton,
 import { ActionError, AdminBanner } from "@/components/admin/feedback-state";
 import { WeightLoadError, WeightLoading, useWeightResource } from "@/components/admin/weight/weight-common";
 import { WeightCustomerMessages } from "@/components/admin/weight/weight-notifications-view";
+import { OverdueCharges, PendingPayments } from "@/components/admin/weight/weight-queues";
 import { ShortfallList, resolveShortfallDialog } from "@/components/admin/weight/weight-order-view";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { canPerform, hasPermission } from "@/lib/admin/permissions";
 import {
   WEIGHT_FINANCE_QUEUE_READERS,
+  WEIGHT_OVERDUE_READERS,
   WEIGHT_TEAM_CASH_ROLES,
   WEIGHT_WAIVER_READERS,
   canResolveShortfall,
@@ -43,6 +45,8 @@ export function WeightOverviewView() {
   const canSeeWaivers = canPerform(profile, WEIGHT_WAIVER_READERS);
   // Filas das Finanças (decisão 18): quem vê a parte interna das Finanças (INTERNAL_FINANCE); decide-se na encomenda.
   const canSeeFinanceQueues = canPerform(profile, WEIGHT_FINANCE_QUEUE_READERS);
+  // Cobranças paradas (fase 3.11): quem vê o estado das cobranças (CHARGE_STATUS).
+  const canSeeOverdue = canPerform(profile, WEIGHT_OVERDUE_READERS);
   // Fase 3.10: mensagens ao cliente e lembretes — só o SUPER_ADMIN (o backend volta a exigir o papel).
   const isSuperAdmin = canPerform(profile, ["SUPER_ADMIN"]);
 
@@ -59,6 +63,8 @@ export function WeightOverviewView() {
 
       <OpenOrder />
       {canReadRates ? <CurrentRate /> : null}
+      {canSeeFinanceQueues ? <PendingPayments /> : null}
+      {canSeeOverdue ? <OverdueCharges /> : null}
       {canSeeWaivers ? <PendingWaivers /> : null}
       {canSeeFinanceQueues ? <PendingCorrections /> : null}
       {canSeeFinanceQueues ? <PendingReviews /> : null}
@@ -67,7 +73,7 @@ export function WeightOverviewView() {
 
       <Section title="Filas de trabalho">
         <EmptyNote>
-          As listas de pacotes por receber e de cobranças por pagar chegam numa fase seguinte.
+          A lista de pacotes por receber chega numa fase seguinte.
         </EmptyNote>
       </Section>
     </div>

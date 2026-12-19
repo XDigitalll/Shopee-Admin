@@ -105,6 +105,8 @@ test("proxy da cobranca por peso: so os GET aprovados (fase 0 e faltas do estafe
     ["waivers/pending", "/admin/weight/waivers/pending"],
     ["corrections/pending", "/admin/weight/corrections/pending"],
     ["settlement-reviews/pending", "/admin/weight/settlement-reviews/pending"],
+    ["payments/pending", "/admin/weight/payments/pending"],
+    ["charges/overdue", "/admin/weight/charges/overdue"],
   ];
   for (const [path, backend] of allowed) {
     assert.equal(resolveWeightBackendPath("GET", seg(path)), backend, path);
@@ -443,7 +445,7 @@ test("formatacao: kg com 3 casas, diferenca com sinal, tarifa em vigor/agendada/
 // ───────────────────────────── só leitura ─────────────────────────────
 
 test("modulo de peso: so as escritas aprovadas, sempre por billingWrite (chave de idempotencia estavel)", () => {
-  for (const file of ["weight-common.tsx", "weight-overview-view.tsx", "weight-invalid-order.tsx"]) {
+  for (const file of ["weight-common.tsx", "weight-queues.tsx", "weight-overview-view.tsx", "weight-invalid-order.tsx"]) {
     const source = read(`components/admin/weight/${file}`);
     assert.doesNotMatch(source, /billingWrite|method:\s*"(POST|PUT|PATCH|DELETE)"|Idempotency-Key/, file);
   }

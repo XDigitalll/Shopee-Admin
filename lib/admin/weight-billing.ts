@@ -1361,3 +1361,50 @@ export function describeReminderDays(days: readonly number[]) {
   if (days.length === 1) return `${days[0]} dia${days[0] === 1 ? "" : "s"}`;
   return `${days.slice(0, -1).join(", ")} e ${days[days.length - 1]} dias`;
 }
+
+// ───────────────────────────── fase 3.11: filas da equipa (só leitura) ─────────────────────────────
+
+/** Quem vê o estado das cobranças (CHARGE_STATUS no backend): decide se a lista das cobranças paradas aparece. */
+export const WEIGHT_OVERDUE_READERS = ["FINANCE_MANAGER", "ORDER_MANAGER", "CUSTOMER_SUPPORT", "ADMIN", "SUPER_ADMIN"] as const;
+
+/** Cobranças por pagar há mais de 7 dias (todas as encomendas não canceladas). */
+export const weightOverdueChargesPath = `${WEIGHT_API}/charges/overdue`;
+/** Comprovativos de transferência por validar (todas as encomendas). */
+export const weightPendingPaymentsPath = `${WEIGHT_API}/payments/pending`;
+
+/** Máximo de linhas que o backend devolve em cada fila (as mais antigas primeiro). */
+export const WEIGHT_QUEUE_LIMIT = 200;
+
+export type WeightOverdueChargeView = {
+  id: number;
+  orderId: number;
+  orderCode: string | null;
+  chargeNo: number | null;
+  /** null para quem não vê valores (ORDER_MANAGER). */
+  totalAmountMzn: Money | null;
+  createdAt: string | null;
+  waitingDays: number;
+  remindersSent: number | null;
+};
+
+export type WeightPendingPaymentView = {
+  id: number;
+  orderId: number;
+  orderCode: string | null;
+  chargeNo: number | null;
+  expectedAmountMzn: Money;
+  declaredAmountMzn: Money;
+  submittedAt: string | null;
+  waitingDays: number;
+};
+
+/** Tempo de espera em dias completos. */
+export function waitingLabel(days: number) {
+  if (days <= 0) return "há menos de 1 dia";
+  return days === 1 ? "há 1 dia" : `há ${days} dias`;
+}
+
+export function remindersLabel(count: number | null | undefined) {
+  if (!count) return "sem lembretes enviados";
+  return count === 1 ? "1 lembrete enviado" : `${count} lembretes enviados`;
+}
