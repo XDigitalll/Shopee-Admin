@@ -1318,3 +1318,46 @@ export function pickupActions(view: Pick<WeightOrderView, "allowedOperations" | 
     regenerate: Boolean(allowedOperation(view, "REGENERATE_PICKUP_CODE")) && (view.packages ?? []).length > 0,
   };
 }
+
+// ───────────────────────────── fase 3.10: mensagens ao cliente e lembretes ─────────────────────────────
+// Interruptor próprio (começa desligado) e dias dos lembretes depois de criada a cobrança (decisão E: 3 e 7 por
+// omissão). Só o SUPER_ADMIN lê e altera, sempre com motivo (≥ 10); o backend valida tudo outra vez e guarda o histórico.
+
+export const WEIGHT_NOTIFICATIONS_API = "/api/super-admin/weight-billing/notifications";
+
+export type WeightNotificationSettingsView = { enabled: boolean; reminderDays: number[] };
+
+/** Regras do backend: 1 a 5 dias, cada um de 1 a 90, por ordem crescente e sem repetições. */
+export const WEIGHT_REMINDER_DAYS_MAX = 5;
+export const WEIGHT_REMINDER_DAY_LIMIT = 90;
+
+/** Texto dos dias para o campo («3, 7»). */
+export function formatReminderDays(days: readonly number[] | null | undefined) {
+  return (days ?? []).join(", ");
+}
+
+/**
+ * Lê «3, 7» (vírgulas, espaços ou ponto e vírgula). Devolve os dias ou a mensagem de erro; não reordena nem remove
+ * repetidos, para não guardar algo diferente do que a pessoa escreveu.
+ */
+export function parseReminderDays(input: string): { days: number[] } | { error: string } {
+  const parts = input.split(/[\s,;]+/).filter(Boolean);
+  if (parts.length === 0) return { error: "Indique pelo menos um dia (ex.: 3, 7)." };
+  if (parts.length > WEIGHT_REMINDER_DAYS_MAX) return { error: `No máximo ${WEIGHT_REMINDER_DAYS_MAX} lembretes.` };
+  const days: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return { error: "Use só números inteiros de dias, separados por vírgulas." };
+    const day = Number(part);
+    if (day < 1 || day > WEIGHT_REMINDER_DAY_LIMIT) return { error: `Cada dia tem de estar entre 1 e ${WEIGHT_REMINDER_DAY_LIMIT}.` };
+    if (days.length > 0 && day <= days[days.length - 1]) return { error: "Escreva os dias por ordem crescente e sem repetir." };
+    days.push(day);
+  }
+  return { days };
+}
+
+/** Frase curta dos lembretes («3 e 7 dias»). */
+export function describeReminderDays(days: readonly number[]) {
+  if (days.length === 0) return "sem lembretes";
+  if (days.length === 1) return `${days[0]} dia${days[0] === 1 ? "" : "s"}`;
+  return `${days.slice(0, -1).join(", ")} e ${days[days.length - 1]} dias`;
+}

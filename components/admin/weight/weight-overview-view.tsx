@@ -7,6 +7,7 @@ import { useState, type FormEvent } from "react";
 import { ActionDialog, EmptyNote, Fact, Section, dateTime, money, primaryButton, smallButton, type ActionRequest } from "@/components/admin/billing/ui";
 import { ActionError, AdminBanner } from "@/components/admin/feedback-state";
 import { WeightLoadError, WeightLoading, useWeightResource } from "@/components/admin/weight/weight-common";
+import { WeightCustomerMessages } from "@/components/admin/weight/weight-notifications-view";
 import { ShortfallList, resolveShortfallDialog } from "@/components/admin/weight/weight-order-view";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { canPerform, hasPermission } from "@/lib/admin/permissions";
@@ -42,6 +43,8 @@ export function WeightOverviewView() {
   const canSeeWaivers = canPerform(profile, WEIGHT_WAIVER_READERS);
   // Filas das Finanças (decisão 18): quem vê a parte interna das Finanças (INTERNAL_FINANCE); decide-se na encomenda.
   const canSeeFinanceQueues = canPerform(profile, WEIGHT_FINANCE_QUEUE_READERS);
+  // Fase 3.10: mensagens ao cliente e lembretes — só o SUPER_ADMIN (o backend volta a exigir o papel).
+  const isSuperAdmin = canPerform(profile, ["SUPER_ADMIN"]);
 
   return (
     <div className="space-y-6">
@@ -60,6 +63,7 @@ export function WeightOverviewView() {
       {canSeeFinanceQueues ? <PendingCorrections /> : null}
       {canSeeFinanceQueues ? <PendingReviews /> : null}
       {canSeeShortfalls ? <CourierShortfalls canResolve={canResolve} /> : null}
+      {isSuperAdmin ? <WeightCustomerMessages /> : null}
 
       <Section title="Filas de trabalho">
         <EmptyNote>
