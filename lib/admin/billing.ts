@@ -386,6 +386,7 @@ const REASON_LABELS: Record<string, string> = {
   DELIVERY_FEE_EXCEPTION: "Excepção de taxa de entrega",
   OTHER: "Outro (adicional)",
   WEIGHT_SETTLEMENT: "Diferença de peso",
+  WEIGHT_ORDER_CANCELLED: "Peso pago numa encomenda cancelada",
   LINE_PRICE_INCREASE: "Subida de preço do fornecedor",
   GOODS: "Bens",
   DELIVERY: "Entrega",
@@ -438,6 +439,16 @@ export function openAttempt(refund: Pick<AdminRefund, "attempts">) {
   return (refund.attempts ?? []).find((attempt) => attempt.status === "PROCESSING" || attempt.status === "UNCERTAIN") ?? null;
 }
 
+/** Fase 3.12: devolução do peso pago numa encomenda cancelada (pedida na página da cobrança por peso). */
+export function isWeightCancellationRefund(refund: Pick<AdminRefund, "reasonType">) {
+  return refund.reasonType === "WEIGHT_ORDER_CANCELLED";
+}
+
+/** Reembolso de dinheiro do peso: as mesmas regras de aprovação (decisão 20), seja diferença ou cancelamento. */
+export function isWeightRefund(refund: Pick<AdminRefund, "reasonType">) {
+  return isWeightSettlementRefund(refund) || isWeightCancellationRefund(refund);
+}
+
 /** Fase 3.8: reembolso de uma diferença de peso (criado a partir da revisão na encomenda por peso). */
 export function isWeightSettlementRefund(refund: Pick<AdminRefund, "reasonType">) {
   return refund.reasonType === "WEIGHT_SETTLEMENT";
@@ -459,7 +470,7 @@ export function weightRefundMode(roles: readonly string[]): WeightReconcileMode 
  */
 export function refundActions(refund: AdminRefund, actorEmail: string | null | undefined, roles?: readonly string[]): RefundAction[] {
   const base = baseRefundActions(refund, actorEmail);
-  if (!roles || !isWeightSettlementRefund(refund)) return base;
+  if (!roles || !isWeightRefund(refund)) return base;
   const mode = weightRefundMode(roles);
   return base.filter((action) => {
     if (action === "approve") return mode !== null && !sameActor(refund.requestedBy, actorEmail);

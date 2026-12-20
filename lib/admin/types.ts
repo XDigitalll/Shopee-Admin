@@ -362,6 +362,8 @@ export type ExternalOrderDetail = {
   customerId: number | null;
   type: "EXTERNAL" | "INTERNAL";
   status: string;
+  /** LEGACY ou WEIGHT (fase 3.12: cobrada por peso, sem comissão na cotação). */
+  billingModel?: string | null;
   /** Real backend order status; `status` may show FAILED when only the last payment failed. */
   orderStatus?: string | null;
   quoteQueueStatus: AdminQuoteQueueStatus | null;

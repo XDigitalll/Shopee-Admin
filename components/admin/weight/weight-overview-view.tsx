@@ -9,6 +9,7 @@ import { ActionError, AdminBanner } from "@/components/admin/feedback-state";
 import { WeightLoadError, WeightLoading, useWeightResource } from "@/components/admin/weight/weight-common";
 import { WeightCustomerMessages } from "@/components/admin/weight/weight-notifications-view";
 import { OverdueCharges, PendingPayments } from "@/components/admin/weight/weight-queues";
+import { WeightSwitch } from "@/components/admin/weight/weight-switch-view";
 import { ShortfallList, resolveShortfallDialog } from "@/components/admin/weight/weight-order-view";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { canPerform, hasPermission } from "@/lib/admin/permissions";
@@ -69,6 +70,7 @@ export function WeightOverviewView() {
       {canSeeFinanceQueues ? <PendingCorrections /> : null}
       {canSeeFinanceQueues ? <PendingReviews /> : null}
       {canSeeShortfalls ? <CourierShortfalls canResolve={canResolve} /> : null}
+      {isSuperAdmin ? <WeightSwitch /> : null}
       {isSuperAdmin ? <WeightCustomerMessages /> : null}
 
       <Section title="Filas de trabalho">

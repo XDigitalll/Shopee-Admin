@@ -101,6 +101,11 @@ import {
   weightSettlementExtraChargePath,
   weightSettlementRefundPath,
   settlementExecutionActions,
+  CANCELLATION_REFUND_REASON_MIN,
+  cancellationRefundActions,
+  parseRefundAmount,
+  weightCancellationRefundPath,
+  type WeightCancellationRefundResult,
   awaitingExecution,
   weightRejectWaiverPath,
   weightRequestWaiverPath,
@@ -766,8 +771,13 @@ function reviewCorrectionDialog(correction: WeightCorrectionView, approve: boole
  * As Finanças decidem a diferença: cobrar ou devolver ao cliente (fica por executar), ou a ShopeeMz assume. Só as
  * escolhas válidas para o sentido da diferença; quem a causou não decide.
  */
-function decideSettlementDialog(review: WeightReviewView, exceptional: boolean, onDone: (decision: SettlementDecision) => void): ActionRequest {
-  const choices = settlementChoices(review.differenceMzn);
+function decideSettlementDialog(
+  review: WeightReviewView,
+  exceptional: boolean,
+  orderCancelled: boolean,
+  onDone: (decision: SettlementDecision) => void,
+): ActionRequest {
+  const choices = settlementChoices(review.differenceMzn, orderCancelled);
   const direction = signedDifference(review.differenceMzn);
   return {
     title: "Decidir a diferença",
@@ -849,6 +859,45 @@ function executeSettlementDialog(review: WeightReviewView, exceptional: boolean,
         onDone(result);
       } catch (failure) {
         throw new Error(weightWriteErrorMessage(failure, refund ? "Não foi possível criar o reembolso." : "Não foi possível criar a cobrança adicional."));
+      }
+    },
+  };
+}
+
+/**
+ * Fase 3.12 (decisão C): encomenda cancelada com peso já pago. As Finanças escolhem quanto devolver, total ou parcial;
+ * aprova outra pessoa das Finanças na ficha financeira.
+ */
+function cancellationRefundDialog(view: OrderView, exceptional: boolean, onDone: (result: WeightCancellationRefundResult) => void): ActionRequest {
+  const available = view.cancellationRefund?.availableMzn ?? null;
+  return {
+    title: "Pedir a devolução do peso",
+    message: [
+      `A encomenda foi cancelada e ainda se podem devolver até ${money(available)} do peso já pago. Pode devolver tudo ou só uma parte.`,
+      "Depois, outra pessoa das Finanças aprova na ficha financeira (sem auto-aprovação) e o cliente confirma para onde quer receber.",
+      exceptional ? "Como SUPER_ADMIN, o motivo fica registado como intervenção excepcional." : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+    confirmLabel: "Pedir devolução",
+    fields: [
+      { name: "amount", label: "Valor a devolver (MZN)", kind: "text", required: true, maxLength: 20, hint: `No máximo ${money(available)}.` },
+      { name: "reason", label: "Motivo", kind: "textarea", required: true, maxLength: 1000, hint: `Mínimo ${CANCELLATION_REFUND_REASON_MIN} caracteres. Fica na auditoria.` },
+    ],
+    submit: async (values) => {
+      const parsed = parseRefundAmount(values.amount ?? "", available);
+      if ("error" in parsed) throw new Error(parsed.error);
+      const reason = requiredReason(values.reason, `Indique o motivo (mínimo ${CANCELLATION_REFUND_REASON_MIN} caracteres).`, CANCELLATION_REFUND_REASON_MIN);
+      if (reason.error) throw new Error(reason.error);
+      try {
+        onDone(
+          await billingWrite<WeightCancellationRefundResult>(weightCancellationRefundPath(view.orderId), "POST", {
+            amountMzn: parsed.amount,
+            reason: reason.value,
+          }),
+        );
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível pedir a devolução."));
       }
     },
   };
@@ -947,6 +996,7 @@ type Actions = {
   reviewCorrection: (correction: WeightCorrectionView, approve: boolean) => void;
   decideSettlement: (review: WeightReviewView) => void;
   executeSettlement: (review: WeightReviewView) => void;
+  refundCancelled: () => void;
   handOver: () => void;
   regenerateCode: () => void;
   /** Email de quem está ligado: esconde a decisão a quem pediu (o backend recusa sempre). */
@@ -1059,7 +1109,7 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
         ),
       decideSettlement: (review) =>
         open(
-          decideSettlementDialog(review, Boolean(allowedOperation(view, "DECIDE_SETTLEMENT")?.exceptional), (decision) =>
+          decideSettlementDialog(review, Boolean(allowedOperation(view, "DECIDE_SETTLEMENT")?.exceptional), Boolean(view.orderCancelled), (decision) =>
             setNotice(
               decision === "ABSORB"
                 ? "Diferença decidida: a ShopeeMz assume."
@@ -1075,6 +1125,12 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
                 ? `Reembolso n.º ${result.number ?? "--"} criado (por aprovar). A aprovação e o pagamento fazem-se na ficha financeira.`
                 : `Cobrança adicional n.º ${result?.number ?? "--"} criada: os pacotes no armazém só saem depois de paga.`,
             ),
+          ),
+        ),
+      refundCancelled: () =>
+        open(
+          cancellationRefundDialog(view, cancellationRefundActions(view).exceptional, (result) =>
+            setNotice(`Reembolso n.º ${result.refundNo} pedido (por aprovar). A aprovação e o pagamento fazem-se na ficha financeira.`),
           ),
         ),
       handOver: () =>
@@ -1129,6 +1185,9 @@ function canReceivePackage(view: OrderView) {
 function Body({ view, actions }: { view: OrderView; actions: Actions }) {
   return (
     <>
+      {view.orderCancelled ? (
+        <AdminBanner message="Encomenda cancelada: as cobranças por pagar foram canceladas e já não se aceitam cobranças, dispensas nem pagamentos do peso." />
+      ) : null}
       <Section title="Resumo">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Fact label="Encomenda">{text(view.orderCode ?? view.orderId)}</Fact>
@@ -1144,6 +1203,7 @@ function Body({ view, actions }: { view: OrderView; actions: Actions }) {
         </div>
       </Section>
 
+      {view.cancellationRefund ? <CancellationRefundSection view={view} actions={actions} /> : null}
       <OperationsSection view={view} />
       {view.delivery ? <DeliverySection view={view} /> : null}
       {view.packages ? <PackagesSection view={view} actions={actions} /> : null}
@@ -1156,6 +1216,54 @@ function Body({ view, actions }: { view: OrderView; actions: Actions }) {
       {view.requests ? <RequestsSection view={view} actions={actions} /> : null}
       {view.finance ? <FinanceSection view={view} actions={actions} /> : null}
     </>
+  );
+}
+
+/** Fase 3.12: peso já pago numa encomenda cancelada. Nada se devolve sozinho: as Finanças decidem quanto. */
+function CancellationRefundSection({ view, actions }: { view: OrderView; actions: Actions }) {
+  const refund = view.cancellationRefund!;
+  const allowed = cancellationRefundActions(view);
+  return (
+    <Section
+      title="Devolução do peso (encomenda cancelada)"
+      description="As Finanças decidem quanto devolver, tudo ou uma parte. Aprova outra pessoa das Finanças."
+      action={
+        allowed.request ? (
+          <button type="button" className={`${primaryButton} min-h-11 px-4 text-sm`} onClick={actions.refundCancelled}>
+            Pedir devolução
+          </button>
+        ) : null
+      }
+    >
+      <div className="grid gap-4 sm:grid-cols-3">
+        <Fact label="Peso pago e reconciliado">{money(refund.receivedMzn)}</Fact>
+        <Fact label="Ainda se pode devolver">{money(refund.availableMzn)}</Fact>
+        <Fact label="Recibos por reconciliar">{refund.pendingReceipts}</Fact>
+      </div>
+      {refund.pendingReceipts > 0 ? (
+        <p className="mt-3 text-sm text-[var(--color-text-secondary)]">
+          Só se devolve dinheiro reconciliado: reconcilie primeiro os recibos que faltam, na ficha financeira.
+        </p>
+      ) : null}
+      {refund.refunds.length > 0 ? (
+        <ul className="mt-4 space-y-2 text-sm">
+          {refund.refunds.map((item) => (
+            <li key={item.id} className="flex flex-wrap items-center gap-2 rounded-2xl border border-[var(--color-border)] px-3 py-2">
+              <span>Reembolso n.º {item.number ?? "--"} · {money(item.amountMzn)}</span>
+              <WeightPill group="refund" code={item.status} />
+              <span className="text-[var(--color-text-secondary)]">
+                {text(item.createdBy)} · {dateTime(item.createdAt)}
+              </span>
+              {item.active && item.status !== "PAID" ? (
+                <Link className="text-[var(--color-primary)] underline" href={`/admin/finance/orders/${view.orderId}`}>
+                  Aprovar e pagar na ficha financeira
+                </Link>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </Section>
   );
 }
 
@@ -1633,9 +1741,11 @@ function WaiversSection({ view, actions }: { view: OrderView; actions: Actions }
               </div>
               {allowed.decide(waiver) ? (
                 <div className="mt-3 flex flex-wrap gap-2 border-t border-[var(--color-border)] pt-3">
-                  <button type="button" className={`${primaryButton} min-h-11 px-4 text-sm`} onClick={() => actions.decideWaiver(waiver, true)}>
-                    Autorizar dispensa
-                  </button>
+                  {view.orderCancelled ? null : (
+                    <button type="button" className={`${primaryButton} min-h-11 px-4 text-sm`} onClick={() => actions.decideWaiver(waiver, true)}>
+                      Autorizar dispensa
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={`${smallButton} min-h-11 px-4 text-[var(--color-danger)]`}
@@ -1839,7 +1949,11 @@ function FinanceSection({ view, actions }: { view: OrderView; actions: Actions }
                   ))}
                 </ul>
               ) : null}
-              {awaitingExecution(review) ? (
+              {awaitingExecution(review) && view.orderCancelled && review.decision === "EXTRA_CHARGE" ? (
+                <p className="mt-1 text-[var(--color-text-secondary)]">
+                  A encomenda foi cancelada: a cobrança adicional já não se cria.
+                </p>
+              ) : awaitingExecution(review) ? (
                 <p className="mt-1 font-semibold text-[#C2410C]">
                   Por executar: {review.decision === "REFUND" ? "falta criar o reembolso" : "falta criar a cobrança adicional (os pacotes no armazém não saem até ser paga)"}.
                 </p>

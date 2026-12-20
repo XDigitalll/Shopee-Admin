@@ -89,6 +89,7 @@ type BackendOrderDetail = {
   deliveryReference?: string;
   googleMapsLink?: string;
   type?: "EXTERNAL" | "INTERNAL";
+  billingModel?: string | null;
   deliveryMethod?: "DELIVERY" | "STORE_PICKUP" | null;
   paymentMethod?: string | null;
   codEnabled?: boolean | null;
@@ -683,6 +684,7 @@ export async function fetchOrderDetailBundle(request: NextRequest, id: string) {
     customerPhone: order.primaryPhoneNumber ?? "Sem telefone",
     customerVerified: Boolean(order.customerEmail || order.primaryPhoneNumber),
     type: externalOrder ? "EXTERNAL" : "INTERNAL",
+    billingModel: order.billingModel ?? null,
     status: effectiveOrderStatus,
     // Real backend status: `status` above shows FAILED when the last payment failed, but actions
     // such as cancel must follow the order's own state.

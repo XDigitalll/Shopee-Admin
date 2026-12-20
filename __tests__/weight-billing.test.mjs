@@ -151,6 +151,7 @@ test("proxy da cobranca por peso: so as escritas aprovadas (fase 2 e 3.1 a 3.4)"
     "settlement-reviews/2/extra-charge",
     "orders/42/pickups",
     "orders/42/pickup-code/regenerate",
+    "orders/42/cancellation-refunds",
   ];
   for (const path of writes) {
     assert.equal(resolveWeightBackendPath("POST", seg(path)), `/admin/weight/${path}`, path);
@@ -178,6 +179,8 @@ test("proxy da cobranca por peso: so as escritas aprovadas (fase 2 e 3.1 a 3.4)"
     "orders/abc/pickups",
     "orders/42/pickup-code",
     "orders/42/pickup-code/new",
+    "orders/abc/cancellation-refunds",
+    "orders/42/cancellation-refunds/1",
     "pickups/1/undo",
     "orders/42/charges/9",
     "orders/42/charges/9/cancel",
@@ -479,6 +482,7 @@ test("modulo de peso: so as escritas aprovadas, sempre por billingWrite (chave d
     "billingWrite(weightSettlementDecisionPath(review.id)",
     "billingWrite<WeightExecutionResult>(path",
     "billingWrite<WeightPickupResult>(weightPickupPath(view.orderId)",
+    "billingWrite<WeightCancellationRefundResult>(weightCancellationRefundPath(view.orderId)",
     "billingWrite<WeightPickupCodeRegenerated>(weightRegeneratePickupCodePath(view.orderId)",
   ].sort());
   // A única escrita por variável: o caminho vem sempre de um dos dois construtores da fase 3.8.
@@ -1098,12 +1102,18 @@ test("fase 3.8: reembolso de diferenca de peso na ficha financeira (decisao 20)"
   assert.equal(billing.weightRefundMode(["FINANCE_MANAGER", "SUPER_ADMIN"]), "routine");
   assert.equal(billing.weightRefundMode(["ADMIN"]), null);
   assert.deepEqual(billing.refundActions(refund(), "sa@x.mz", ["SUPER_ADMIN"]), ["approve", "reject", "cancel"]);
+  // Fase 3.12: a devolução do peso de uma encomenda cancelada segue as mesmas regras.
+  const cancelled = refund({ reasonType: "WEIGHT_ORDER_CANCELLED" });
+  assert.equal(billing.reasonLabel("WEIGHT_ORDER_CANCELLED"), "Peso pago numa encomenda cancelada");
+  assert.deepEqual(billing.refundActions(cancelled, "fin2@x.mz", ["FINANCE_MANAGER"]), ["approve", "reject", "cancel"]);
+  assert.deepEqual(billing.refundActions(cancelled, "fin@x.mz", ["FINANCE_MANAGER"]), ["reject", "cancel"]);
+  assert.deepEqual(billing.refundActions(cancelled, "admin@x.mz", ["ADMIN"]), []);
   // Os outros reembolsos mantêm as regras de sempre (o ADMIN continua a poder).
   assert.deepEqual(billing.refundActions(refund({ reasonType: "OTHER" }), "admin@x.mz", ["ADMIN"]), ["approve", "reject", "cancel"]);
   const view = read("components/admin/billing/finance-order-view.tsx");
   assert.match(view, /refundActions\(refund, actor, roles\)/);
   // Sem auto-aprovação: o pedido de um reembolso de peso envia sempre selfApproval: false.
-  assert.match(view, /isWeightSettlementRefund\(refund\)\) \{[\s\S]*?selfApproval: false, note: values\.note[\s\S]*?return;/);
+  assert.match(view, /isWeightRefund\(refund\)\) \{[\s\S]*?selfApproval: false, note: values\.note[\s\S]*?return;/);
 });
 
 test("fase 3.8: botoes e estado da execucao na revisao; aviso de pacotes bloqueados", () => {

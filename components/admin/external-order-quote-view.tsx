@@ -34,6 +34,7 @@ import {
   toRoutedLinePrices,
   type RouteGroupPreview,
 } from "@/lib/admin/quote-routes";
+import { isWeightBilled, quoteShippingLabel, withoutSiteFee } from "@/lib/admin/quote-weight";
 import { canManageFinance, canManageOrders } from "@/lib/admin/permissions";
 import type {
   ExchangeRate,
@@ -574,6 +575,8 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
     });
   }
 
+  // Fase 3.12: nas encomendas por peso não há comissão (o backend grava-a a zero); o rascunho guarda o valor habitual.
+  const weightBilled = isWeightBilled(detail);
   const singleRouteSummary = useMemo(() => {
     if (!draft) {
       return buildSummary(
@@ -597,8 +600,8 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
       );
     }
 
-    return buildSummary(draft);
-  }, [draft]);
+    return buildSummary(withoutSiteFee(draft, "commissionPercentage", weightBilled));
+  }, [draft, weightBilled]);
 
   async function saveDraft() {
     if (!draft) return;
@@ -741,7 +744,7 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
         routeId: draft.routeId ?? null,
         shippingFee: Number(draft.shippingFee || 0),
         currency,
-        commissionPercentage: Number(draft.commissionPercentage || 0),
+        commissionPercentage: weightBilled ? 0 : Number(draft.commissionPercentage || 0),
         returnRiskPercentage: Number(draft.returnRiskPercentage || 0),
         customsType: draft.customsType || "PERCENT",
         customsValue: Number(draft.customsValue ?? draft.operationalCostPercentage ?? 0),
@@ -894,7 +897,8 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
   const multiRoute = routeGroupLines.length >= 2;
   const routeGroupPreviews: RouteGroupPreview[] = multiRoute
     ? routeGroupLines.map((group) => {
-        const route = routeOptions.find((item) => item.id === group.routeId) ?? null;
+        const found = routeOptions.find((item) => item.id === group.routeId) ?? null;
+        const route = found ? withoutSiteFee(found, "sitePercent", weightBilled) : null;
         const adjustment = draft.routeAdjustments?.[String(group.routeId)];
         const manualRate = Number(adjustment?.exchangeRate || 0);
         const rate = manualRate > 0 ? manualRate : Number(groupRates[String(route?.currencyCode)]?.rate || 0);
@@ -916,6 +920,9 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
         lowMargin: multiTotals.totalMzn > 0 && (multiTotals.siteMzn / multiTotals.totalMzn) * 100 < 5,
       }
     : singleRouteSummary;
+  const shippingRowLabel = multiRoute
+    ? `${quoteShippingLabel(weightBilled, "Envio")} (${routeGroupPreviews.length} rotas)`
+    : quoteShippingLabel(weightBilled, `Envio ${selectedRouteLabel}`);
   const pendingClarification =
     Boolean(detail.needsClarification) || detail.activeClarificationRequest?.status === "PENDING";
   const answeredClarification =
@@ -1409,6 +1416,12 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
                 Os valores usam a taxa activa da area Financeira, percentagens
                 e preview automatico em MZN.
               </p>
+              {weightBilled ? (
+                <p className="mt-3 rounded-2xl border border-[#BAE6FD] bg-[#F0F9FF] px-4 py-3 text-sm text-[#0C4A6E]">
+                  Encomenda cobrada por peso: sem comissão na cotação. O envio é o valor da entrega cobrado pela loja
+                  oficial; o peso é cobrado à parte, à chegada a Maputo, e o cliente vê esse aviso antes de aceitar.
+                </p>
+              ) : null}
             </div>
 
             <div className="grid gap-4 md:grid-cols-2">
@@ -1432,7 +1445,7 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
                   <div className="mt-3 rounded-2xl border border-[var(--color-border)] bg-[var(--color-background-tertiary)] px-4 py-3 text-xs font-semibold text-[var(--color-text-secondary)]">
                     <span>{routeLabel(selectedRoute)}</span>
                     <span className="mx-2">/</span>
-                    <span>Envio {selectedRoute.shippingFee} {selectedRoute.currencyCode}</span>
+                    <span>{quoteShippingLabel(weightBilled, "Envio")} {selectedRoute.shippingFee} {selectedRoute.currencyCode}</span>
                     <span className="mx-2">/</span>
                     <span>Alfandega {customsDisplay(selectedRoute.customsType, selectedRoute.customsValue ?? selectedRoute.customsPercent)}</span>
                     <span className="mx-2">/</span>
@@ -1625,6 +1638,7 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
                     canUseManualExchangeRate={canUseManualExchangeRate}
                     onAdjust={updateRouteAdjustment}
                     total={multiTotals.totalMzn}
+                    weightBilled={weightBilled}
                   />
                 </div>
               ) : null}
@@ -1632,7 +1646,7 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
               {!multiRoute ? (<>
               <label className="block">
                 <span className="mb-2 block text-sm font-medium text-[var(--color-text-secondary)]">
-                  Taxa de envio {selectedRouteLabel} (na moeda de origem)
+                  {quoteShippingLabel(weightBilled, `Taxa de envio ${selectedRouteLabel}`)} (na moeda de origem)
                 </span>
                 <input
                   type="number"
@@ -1715,6 +1729,7 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
                 </p>
               </label>
 
+              {weightBilled ? null : (
               <label className="block md:col-span-2">
                 <span className="mb-2 block text-sm font-medium text-[var(--color-text-secondary)]">
                   Percentagem do site (%)
@@ -1735,6 +1750,7 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
                   Cobrada sobre o valor do produto ajustado, sem incluir transporte.
                 </p>
               </label>
+              )}
               </>) : null}
             </div>
 
@@ -1753,7 +1769,7 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
                   <strong>{formatMoney(summary.productValue)}</strong>
                 </div>
                 <div className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--color-background-secondary)] px-4 py-3 text-sm">
-                  <span>{multiRoute ? `Envio (${routeGroupPreviews.length} rotas)` : `Envio ${selectedRouteLabel}`}</span>
+                  <span>{shippingRowLabel}</span>
                   <strong>{formatMoney(summary.shippingValue)}</strong>
                 </div>
                 <div className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--color-background-secondary)] px-4 py-3 text-sm">
@@ -1768,10 +1784,12 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
                   <span>{multiRoute ? "Alfandega (de cada rota)" : `Alfandega (${customsDisplay(draft.customsType, draft.customsValue ?? draft.operationalCostPercentage)})`}</span>
                   <strong>{formatMoney(summary.operationalCostValue)}</strong>
                 </div>
-                <div className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--color-background-secondary)] px-4 py-3 text-sm">
-                  <span>Taxa do site</span>
-                  <strong>{formatMoney(summary.siteFeeValue)}</strong>
-                </div>
+                {weightBilled ? null : (
+                  <div className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--color-background-secondary)] px-4 py-3 text-sm">
+                    <span>Taxa do site</span>
+                    <strong>{formatMoney(summary.siteFeeValue)}</strong>
+                  </div>
+                )}
               </div>
             </section>
 
@@ -1858,7 +1876,7 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
                 <strong>{formatMoney(summary.productValue)}</strong>
               </div>
               <div className="flex items-center justify-between gap-3">
-                <span className="text-[var(--color-text-secondary)]">{multiRoute ? `Envio (${routeGroupPreviews.length} rotas)` : `Envio ${selectedRouteLabel}`}</span>
+                <span className="text-[var(--color-text-secondary)]">{shippingRowLabel}</span>
                 <strong>{formatMoney(summary.shippingValue)}</strong>
               </div>
               <div className="flex items-center justify-between gap-3">
@@ -1873,10 +1891,12 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
                 <span className="text-[var(--color-text-secondary)]">{multiRoute ? "Alfandega (de cada rota)" : `Alfandega (${customsDisplay(draft.customsType, draft.customsValue ?? draft.operationalCostPercentage)})`}</span>
                 <strong>{formatMoney(summary.operationalCostValue)}</strong>
               </div>
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-[var(--color-text-secondary)]">Taxa do site</span>
-                <strong>{formatMoney(summary.siteFeeValue)}</strong>
-              </div>
+              {weightBilled ? null : (
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-[var(--color-text-secondary)]">Taxa do site</span>
+                  <strong>{formatMoney(summary.siteFeeValue)}</strong>
+                </div>
+              )}
             </div>
 
             <div className="my-5 h-px bg-[var(--color-border)]" />
@@ -1888,14 +1908,16 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
               </strong>
             </div>
 
-            <div className="mt-4 flex items-center justify-between gap-3">
-              <span className="text-sm text-[var(--color-text-secondary)]">Margem estimada</span>
-              <strong className="text-lg font-semibold text-[#15803D]">
-                {summary.margin.toFixed(2)}%
-              </strong>
-            </div>
+            {weightBilled ? null : (
+              <div className="mt-4 flex items-center justify-between gap-3">
+                <span className="text-sm text-[var(--color-text-secondary)]">Margem estimada</span>
+                <strong className="text-lg font-semibold text-[#15803D]">
+                  {summary.margin.toFixed(2)}%
+                </strong>
+              </div>
+            )}
 
-            {summary.lowMargin ? (
+            {summary.lowMargin && !weightBilled ? (
               <div className="mt-4 rounded-2xl border border-[#F1D7A8] bg-[#FFF5D8] px-4 py-3 text-sm text-[#7A5712]">
                 A margem caiu abaixo de 5%. Revê a taxa do site, o cambio ou os
                 custos antes de enviar.
@@ -2536,7 +2558,9 @@ function RouteGroupsPanel({
   canUseManualExchangeRate,
   onAdjust,
   total,
+  weightBilled,
 }: {
+  weightBilled: boolean;
   groups: RouteGroupPreview[];
   groupRates: Record<string, GroupRate>;
   adjustments: Record<string, { exchangeRate?: number | null; shippingFee?: number | null }>;
@@ -2594,7 +2618,7 @@ function RouteGroupsPanel({
                   ) : null}
                 </label>
                 <label className="block text-xs font-medium text-[var(--color-text-secondary)]">
-                  Transporte ({group.currency})
+                  {quoteShippingLabel(weightBilled, "Transporte")} ({group.currency})
                   <input
                     type="number"
                     min="0"
@@ -2609,10 +2633,12 @@ function RouteGroupsPanel({
 
               <dl className="mt-3 space-y-1 text-xs">
                 <div className="flex justify-between gap-2"><dt>Produtos ({group.productOrigin} {group.currency})</dt><dd className="font-semibold">{formatMoney(group.productMzn)}</dd></div>
-                <div className="flex justify-between gap-2"><dt>Transporte</dt><dd className="font-semibold">{formatMoney(group.shippingMzn)}</dd></div>
+                <div className="flex justify-between gap-2"><dt>{quoteShippingLabel(weightBilled, "Transporte")}</dt><dd className="font-semibold">{formatMoney(group.shippingMzn)}</dd></div>
                 <div className="flex justify-between gap-2"><dt>Reserva de risco ({Number(route?.riskPercent || 0)}%)</dt><dd className="font-semibold">{formatMoney(group.riskMzn)}</dd></div>
                 <div className="flex justify-between gap-2"><dt>Alfandega ({customs})</dt><dd className="font-semibold">{formatMoney(group.customsMzn)}</dd></div>
-                <div className="flex justify-between gap-2"><dt>Taxa do site ({Number(route?.sitePercent || 0)}%)</dt><dd className="font-semibold">{formatMoney(group.siteMzn)}</dd></div>
+                {weightBilled ? null : (
+                  <div className="flex justify-between gap-2"><dt>Taxa do site ({Number(route?.sitePercent || 0)}%)</dt><dd className="font-semibold">{formatMoney(group.siteMzn)}</dd></div>
+                )}
                 <div className="flex justify-between gap-2 border-t border-[var(--color-border)] pt-1 text-sm"><dt className="font-semibold">Total do grupo</dt><dd className="font-semibold">{formatMoney(group.totalMzn)}</dd></div>
               </dl>
             </article>

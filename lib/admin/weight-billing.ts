@@ -43,6 +43,7 @@ export type WeightOperation =
   | "DECIDE_SETTLEMENT"
   | "EXECUTE_SETTLEMENT"
   | "APPROVE_WEIGHT_REFUND"
+  | "REQUEST_CANCELLATION_REFUND"
   | "REVIEW_TRANSFER"
   | "RECORD_COUNTER_PAYMENT"
   | "MANAGE_CHARGES"
@@ -320,6 +321,20 @@ export type WeightOrderView = {
   allowedOperations: WeightAllowedOperation[];
   /** Fase 3.4: cobranças por pagar a receber na entrega (null = cargo sem acesso ao valor a receber). */
   chargesDueOnDelivery?: WeightDueChargeView[] | null;
+  /** Fase 3.12: a encomenda foi cancelada (já não aceita cobranças, dispensas nem pagamentos). */
+  orderCancelled?: boolean;
+  /** Fase 3.12: peso já pago numa encomenda cancelada (só quem vê a parte interna das Finanças). */
+  cancellationRefund?: WeightCancellationRefundView | null;
+};
+
+export type WeightCancellationRefundView = {
+  /** Peso pago e reconciliado. */
+  receivedMzn: Money;
+  /** O que ainda se pode devolver (descontadas as devoluções pedidas ou pagas). */
+  availableMzn: Money;
+  /** Recibos de peso ainda por reconciliar: não contam até lá. */
+  pendingReceipts: number;
+  refunds: WeightExecutionView[];
 };
 
 // ───────────────────────────── tarifas e ligações ─────────────────────────────
@@ -584,6 +599,7 @@ const OPERATION_LABELS: Record<WeightOperation, string> = {
   DECIDE_SETTLEMENT: "Decidir diferenças sobre valores já pagos",
   EXECUTE_SETTLEMENT: "Criar o reembolso ou a cobrança adicional de uma diferença",
   APPROVE_WEIGHT_REFUND: "Aprovar, rejeitar ou anular reembolsos de diferenças de peso",
+  REQUEST_CANCELLATION_REFUND: "Pedir a devolução do peso pago numa encomenda cancelada",
   REVIEW_TRANSFER: "Confirmar ou rejeitar transferências",
   RECORD_COUNTER_PAYMENT: "Registar pagamentos ao balcão",
   MANAGE_CHARGES: "Criar ou cancelar cobranças",
@@ -831,8 +847,10 @@ function pendingCancelRequests(view: Pick<WeightOrderView, "requests">) {
  * - por cobrança: cancelar (Finanças, só por pagar e sem pedido de cancelamento pendente) e pedir o cancelamento ao
  *   balcão (por pagar ou com comprovativo em análise; o sistema decide se é automático ou vai às Finanças).
  */
-export function chargeActions(view: Pick<WeightOrderView, "allowedOperations" | "packages" | "waivers" | "minimum" | "requests">) {
-  const something = chargeablePackages(view).length > 0 || topUpDue(view) > 0;
+export function chargeActions(
+  view: Pick<WeightOrderView, "allowedOperations" | "packages" | "waivers" | "minimum" | "requests" | "orderCancelled">,
+) {
+  const something = !view.orderCancelled && (chargeablePackages(view).length > 0 || topUpDue(view) > 0);
   const manage = allowedOperation(view, "MANAGE_CHARGES");
   const counter = allowedOperation(view, "REGISTER_CHARGE_REQUEST");
   const pending = pendingCancelRequests(view);
@@ -951,10 +969,10 @@ export function paymentActions(
 
 /** Pagamento ao balcão: Finanças e cobrança por pagar. */
 export function canRecordCounterPayment(
-  view: Pick<WeightOrderView, "allowedOperations">,
+  view: Pick<WeightOrderView, "allowedOperations" | "orderCancelled">,
   charge: Pick<WeightChargeView, "status">,
 ) {
-  return Boolean(allowedOperation(view, "RECORD_COUNTER_PAYMENT")) && charge.status === "AWAITING_PAYMENT";
+  return !view.orderCancelled && Boolean(allowedOperation(view, "RECORD_COUNTER_PAYMENT")) && charge.status === "AWAITING_PAYMENT";
 }
 
 /** Cobranças a receber na porta: só com a encomenda em entrega (quando o estado é visível) e o cargo pode. */
@@ -1049,11 +1067,14 @@ export function waivablePackages(view: Pick<WeightOrderView, "packages" | "waive
  * - pedir: a operação (ou o SUPER_ADMIN) e há pacotes que se podem dispensar;
  * - decidir: Finanças (ou SUPER_ADMIN, excepcional), pedido pendente e não foi a mesma pessoa a pedir.
  */
-export function waiverActions(view: Pick<WeightOrderView, "allowedOperations" | "packages" | "waivers">, me: string | null) {
+export function waiverActions(
+  view: Pick<WeightOrderView, "allowedOperations" | "packages" | "waivers" | "orderCancelled">,
+  me: string | null,
+) {
   const decide = allowedOperation(view, "AUTHORIZE_PAYMENT_WAIVER");
   const mine = (me ?? "").trim().toLowerCase();
   return {
-    request: Boolean(allowedOperation(view, "REQUEST_PAYMENT_WAIVER")) && waivablePackages(view).length > 0,
+    request: !view.orderCancelled && Boolean(allowedOperation(view, "REQUEST_PAYMENT_WAIVER")) && waivablePackages(view).length > 0,
     decideExceptional: Boolean(decide?.exceptional),
     decide: (waiver: Pick<WeightWaiverView, "status" | "requestedBy">) =>
       Boolean(decide) && waiver.status === "PENDING" && (mine === "" || (waiver.requestedBy ?? "").trim().toLowerCase() !== mine),
@@ -1136,9 +1157,10 @@ export const SETTLEMENT_CHOICE_LABELS: Record<SettlementDecision, string> = {
  * Escolhas válidas para uma diferença (o backend recusa as outras): o cliente pagou a menos (positivo) → cobrar ou
  * absorver; pagou a mais (negativo) → devolver ou absorver.
  */
-export function settlementChoices(differenceMzn: Money): SettlementDecision[] {
+export function settlementChoices(differenceMzn: Money, orderCancelled = false): SettlementDecision[] {
   const direction = signedDifference(differenceMzn);
-  if (direction === "positive") return ["EXTRA_CHARGE", "ABSORB"];
+  // Fase 3.12: numa encomenda cancelada já não se cobra mais nada ao cliente.
+  if (direction === "positive") return orderCancelled ? ["ABSORB"] : ["EXTRA_CHARGE", "ABSORB"];
   if (direction === "negative") return ["REFUND", "ABSORB"];
   return ["ABSORB"];
 }
@@ -1215,11 +1237,12 @@ export function executionStatus(execution: Pick<WeightExecutionView, "kind" | "s
 }
 
 /** Botão «Criar reembolso» / «Criar cobrança adicional»: Finanças (ou SUPER_ADMIN, excepcional), uma só vez. */
-export function settlementExecutionActions(view: Pick<WeightOrderView, "allowedOperations">) {
+export function settlementExecutionActions(view: Pick<WeightOrderView, "allowedOperations" | "orderCancelled">) {
   const execute = allowedOperation(view, "EXECUTE_SETTLEMENT");
   return {
     exceptional: Boolean(execute?.exceptional),
-    execute: (review: Pick<WeightReviewView, "status" | "decision" | "executions">) => Boolean(execute) && awaitingExecution(review),
+    execute: (review: Pick<WeightReviewView, "status" | "decision" | "executions">) =>
+      Boolean(execute) && awaitingExecution(review) && !(view.orderCancelled && review.decision === "EXTRA_CHARGE"),
   };
 }
 
@@ -1360,6 +1383,58 @@ export function describeReminderDays(days: readonly number[]) {
   if (days.length === 0) return "sem lembretes";
   if (days.length === 1) return `${days[0]} dia${days[0] === 1 ? "" : "s"}`;
   return `${days.slice(0, -1).join(", ")} e ${days[days.length - 1]} dias`;
+}
+
+// ───────────────────────────── fase 3.12: interruptor e encomendas canceladas ─────────────────────────────
+
+/** Interruptor da cobrança por peso para encomendas externas novas (decisão D): só SUPER_ADMIN, com motivo. */
+export const WEIGHT_SWITCH_API = "/api/super-admin/weight-billing/switch";
+
+export type WeightSwitchView = {
+  enabled: boolean;
+  currentRatePerKg: Money;
+  lastChange: { changedBy: string | null; changedAt: string | null; reason: string | null } | null;
+};
+
+/** Só se liga com uma tarifa em vigor (o backend recusa com WEIGHT_RATE_MISSING). */
+export function canSwitchOn(view: Pick<WeightSwitchView, "currentRatePerKg">) {
+  const rate = toNumber(view.currentRatePerKg);
+  return rate !== null && rate > 0;
+}
+
+/** Pedir a devolução do peso pago numa encomenda cancelada (decisão C) — JSON {amountMzn, reason}. */
+export function weightCancellationRefundPath(orderId: string | number) {
+  return `${WEIGHT_API}/orders/${idOrThrow(orderId)}/cancellation-refunds`;
+}
+
+export type WeightCancellationRefundResult = { refundId: number; refundNo: number; status: string; amountMzn: Money };
+
+/** Motivo da devolução (fica na auditoria e no reembolso). */
+export const CANCELLATION_REFUND_REASON_MIN = 10;
+
+/**
+ * Devolução do peso numa encomenda cancelada: Finanças (ou SUPER_ADMIN, excepcional), há dinheiro reconciliado por
+ * devolver e nenhuma devolução em curso (o backend só aceita uma de cada vez).
+ */
+export function cancellationRefundActions(view: Pick<WeightOrderView, "allowedOperations" | "orderCancelled" | "cancellationRefund">) {
+  const operation = allowedOperation(view, "REQUEST_CANCELLATION_REFUND");
+  const refund = view.cancellationRefund;
+  const available = toNumber(refund?.availableMzn ?? null) ?? 0;
+  const inProgress = (refund?.refunds ?? []).some((item) => item.active && item.status !== "PAID");
+  return {
+    exceptional: Boolean(operation?.exceptional),
+    inProgress,
+    request: Boolean(operation) && Boolean(view.orderCancelled) && available > 0 && !inProgress,
+  };
+}
+
+/** Valor escrito a devolver: válido e até ao disponível (parcial ou total). Comparação em cêntimos. */
+export function parseRefundAmount(raw: string, available: Money): { amount: string } | { error: string } {
+  const amount = parseMoneyInput(raw);
+  if (!amount) return { error: MONEY_INPUT_ERROR };
+  const max = toNumber(available) ?? 0;
+  if (Math.round(Number(amount) * 100) > Math.round(max * 100)) return { error: "O valor é maior do que o que ainda se pode devolver." };
+  return { amount };
 }
 
 // ───────────────────────────── fase 3.11: filas da equipa (só leitura) ─────────────────────────────
