@@ -1,6 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { fetchBackend, jsonError, parseBackendJson, relayAuthFailure } from "@/app/api/admin/_utils";
+import {
+  WEIGHT_FINANCE_BACKEND,
+  weightCurrentRows,
+  weightPeriod,
+  weightPeriodLabel,
+  weightPeriodRows,
+  type WeightFinanceReport,
+} from "@/lib/admin/weight-finance";
 
 type BackendStats = {
   totalRevenue?: number;
@@ -41,10 +49,11 @@ function metricRow(label: string, value: string) {
 export async function GET(request: NextRequest) {
   const period = new URL(request.url).searchParams.get("period") ?? "month";
 
-  const [statsResponse, dashboardResponse, costResponse] = await Promise.all([
+  const [statsResponse, dashboardResponse, costResponse, weightResponse] = await Promise.all([
     fetchBackend(request, `/admin/finance/stats?period=${period}`),
     fetchBackend(request, "/admin/dashboard"),
     fetchBackend(request, "/admin/finance/cost-breakdown"),
+    fetchBackend(request, `${WEIGHT_FINANCE_BACKEND}?period=${weightPeriod(period)}`),
   ]);
 
   await relayAuthFailure(statsResponse);
@@ -70,6 +79,23 @@ export async function GET(request: NextRequest) {
   const internalSales = Number(dashboard.internalSales ?? 0);
   const externalSales = Number(dashboard.externalSales ?? 0);
   const estimatedMargin = Number(dashboard.totalEstimatedMargin ?? 0);
+
+  // O peso vai à parte. Se não se conseguir ler, o ficheiro di-lo em vez de o omitir.
+  const weight = weightResponse.ok ? await parseBackendJson<WeightFinanceReport>(weightResponse) : null;
+  const weightHtml = !weight
+    ? `<h2 class="section-title">Cobrança por peso</h2><p>Não foi possível obter estes valores. Gera o extracto novamente.</p>`
+    : !weight.visible
+      ? ""
+      : `<h2 class="section-title">Cobrança por peso</h2>
+      <p>Pago à parte. Não está incluído na receita total.</p>
+      <table>
+        <tbody>
+          <tr><th colspan="2">No período (${weightPeriodLabel(period)})</th></tr>
+          ${weightPeriodRows(weight).map((row) => metricRow(row.label, money(row.amount))).join("\n          ")}
+          <tr><th colspan="2">Situação actual</th></tr>
+          ${weightCurrentRows(weight).map((row) => metricRow(row.label, money(row.amount))).join("\n          ")}
+        </tbody>
+      </table>`;
 
   const html = `<!DOCTYPE html>
 <html lang="pt">
@@ -134,6 +160,7 @@ export async function GET(request: NextRequest) {
           ${metricRow("Taxa das alfândegas sul-africana", money(Number(costs.totalOperationalCost ?? 0)))}
         </tbody>
       </table>
+      ${weightHtml}
     </div>
   </body>
 </html>`;

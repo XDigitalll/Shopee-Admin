@@ -7,6 +7,7 @@ import { adminApiFetch } from "@/lib/admin/api-client";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { ExchangeRatesPanel } from "@/components/admin/exchange-rates-panel";
 import { PricingConfigPanel } from "@/components/admin/pricing-config-panel";
+import { WeightFinanceSection } from "@/components/admin/weight/weight-finance-section";
 import {
   ArrowUpIcon,
   ChartIcon,
@@ -2183,6 +2184,8 @@ export function FinanceView() {
       )}
 
       <MetricCards data={stats} isLoading={isLoading} />
+
+      <WeightFinanceSection period={period} />
 
       <DiscountsSection summary={discountSummary} records={discountRecords} isLoading={isLoading} />
 

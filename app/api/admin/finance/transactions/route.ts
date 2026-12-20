@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { fetchBackend, jsonError, parseBackendJson, relayAuthFailure } from "@/app/api/admin/_utils";
+import { financeTransactionStatus } from "@/lib/admin/finance-transactions";
 
 type BackendTransaction = {
   id?: number;
@@ -22,12 +23,6 @@ const METHOD_LABELS: Record<string, string> = {
   BANK_TRANSFER: "Transferência",
   CASH_ON_DELIVERY: "Entrega",
 };
-
-function normalizeStatus(s: string | undefined): "PAID" | "PENDING" | "REFUNDED" {
-  if (s === "APPROVED") return "PAID";
-  if (s === "REFUNDED") return "REFUNDED";
-  return "PENDING";
-}
 
 export async function GET(request: NextRequest) {
   const sp = new URL(request.url).searchParams;
@@ -52,7 +47,7 @@ export async function GET(request: NextRequest) {
     totalAmount: Number(tx.amount ?? 0),
     commission: Number(tx.commission ?? tx.commissionAmount ?? 0),
     paymentMethod: METHOD_LABELS[tx.method ?? ""] ?? (tx.method ?? ""),
-    status: normalizeStatus(tx.status),
+    status: financeTransactionStatus(tx.status),
   }));
 
   return NextResponse.json(data);

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { fetchBackend, jsonError, parseBackendJson, relayAuthFailure } from "@/app/api/admin/_utils";
+import { financeTransactionStatus } from "@/lib/admin/finance-transactions";
 
 type BackendStats = {
   totalRevenue?: number;
@@ -47,8 +48,8 @@ type BackendDashboard = {
 type BackendKPIs = {
   averageTicket?: number;
   cancellationRate?: number;
+  cancelledOrdersCount?: number;
   externalRevenueShare?: number;
-  pendingPaymentsCount?: number;
   grossRevenue?: number;
   discountsGranted?: number;
   netRevenue?: number;
@@ -123,12 +124,6 @@ function formatLabel(dateStr: string) {
   } catch {
     return dateStr;
   }
-}
-
-function normalizeStatus(s: string | undefined): "PAID" | "PENDING" | "REFUNDED" {
-  if (s === "APPROVED") return "PAID";
-  if (s === "REFUNDED") return "REFUNDED";
-  return "PENDING";
 }
 
 export async function GET(request: NextRequest) {
@@ -269,7 +264,7 @@ export async function GET(request: NextRequest) {
       providerFeePercentage: Number(tx.providerFeePercentage ?? 0),
       providerTransactionType: tx.providerTransactionType ?? null,
       paymentMethod: METHOD_LABELS[tx.method ?? ""] ?? (tx.method ?? ""),
-      status: normalizeStatus(tx.status),
+      status: financeTransactionStatus(tx.status),
     })),
     kpis: {
       avgMargin: Number(kpis.externalRevenueShare ?? 0),
@@ -288,7 +283,7 @@ export async function GET(request: NextRequest) {
             : "down",
       avgQuoteTime: 0,
       avgQuoteTimeTrend: "neutral",
-      cancelledOrders: Number(kpis.pendingPaymentsCount ?? 0),
+      cancelledOrders: Number(kpis.cancelledOrdersCount ?? 0),
       cancelledOrdersTrend: "neutral",
       grossRevenue: Number(kpis.grossRevenue ?? stats.grossRevenue ?? totalRevenue),
       discountsGranted: Number(kpis.discountsGranted ?? stats.discountsGranted ?? 0),

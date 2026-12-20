@@ -5,8 +5,8 @@ import { fetchBackend, jsonError, parseBackendJson, relayAuthFailure } from "@/a
 type BackendKPIs = {
   averageTicket?: number;
   cancellationRate?: number;
+  cancelledOrdersCount?: number;
   externalRevenueShare?: number;
-  pendingPaymentsCount?: number;
 };
 
 export async function GET(request: NextRequest) {
@@ -28,7 +28,7 @@ export async function GET(request: NextRequest) {
     conversionRateTrend: cancellationRate < 5 ? "up" : cancellationRate < 15 ? "neutral" : "down",
     avgQuoteTime: 0,
     avgQuoteTimeTrend: "neutral",
-    cancelledOrders: Number(k.pendingPaymentsCount ?? 0),
+    cancelledOrders: Number(k.cancelledOrdersCount ?? 0),
     cancelledOrdersTrend: "neutral",
   });
 }
