@@ -4,13 +4,13 @@ import Link from "next/link";
 
 import { EmptyNote, Fact, Section, dateTime, money } from "@/components/admin/billing/ui";
 import { WeightLoadError, useWeightResource } from "@/components/admin/weight/weight-common";
+import { financePeriodLabel } from "@/lib/admin/finance-period";
 import {
   WEIGHT_FINANCE_API,
   weightCurrentRows,
   weightMethodLabel,
   weightMovementAmount,
   weightMovementLabel,
-  weightPeriodLabel,
   weightPeriodRows,
   type WeightFinanceReport,
   type WeightFinanceRow,
@@ -52,7 +52,7 @@ export function WeightFinanceSection({ period }: { period: string }) {
     >
       {data ? (
         <div className="space-y-6">
-          <Rows title={`No período (${weightPeriodLabel(period)})`} rows={weightPeriodRows(data)} />
+          <Rows title={`No período (${financePeriodLabel(period)})`} rows={weightPeriodRows(data)} />
           <Rows title="Situação actual" rows={weightCurrentRows(data)} />
 
           {data.methods.length > 0 ? (

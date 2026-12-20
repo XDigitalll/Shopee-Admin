@@ -2,6 +2,8 @@
 
 import { useState, useEffect, useCallback } from "react";
 
+import { FINANCE_PERIODS, financePeriodLabel, financePeriodTitle, type FinancePeriod, type FinancePeriodTotals } from "@/lib/admin/finance-period";
+import { financeTransactionLabel, type FinanceTransactionStatus } from "@/lib/admin/finance-transactions";
 import { formatMoney } from "@/lib/admin/format";
 import { adminApiFetch } from "@/lib/admin/api-client";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
@@ -18,7 +20,6 @@ import {
 
 // Types
 
-type FinancePeriod = "week" | "month" | "quarter" | "year";
 const TRANSACTIONS_PAGE_SIZE = 5;
 
 type FinanceStats = {
@@ -75,7 +76,7 @@ type FinanceTransaction = {
   providerFeePercentage: number;
   providerTransactionType: string | null;
   paymentMethod: string;
-  status: "PAID" | "PENDING" | "REFUNDED";
+  status: FinanceTransactionStatus;
 };
 
 type FinanceKPIs = {
@@ -152,6 +153,7 @@ type CostBreakdown = {
 };
 
 type FinanceOverviewResponse = {
+  period: FinancePeriodTotals | null;
   stats: FinanceStats;
   chart: FinanceChartItem[];
   transactions: FinanceTransaction[];
@@ -192,12 +194,7 @@ const TREASURY_STORAGE_KEY = "xdigital_finance_treasury_entries";
 
 // Constants
 
-const PERIOD_OPTIONS: { value: FinancePeriod; label: string }[] = [
-  { value: "week", label: "Esta semana" },
-  { value: "month", label: "Este mês" },
-  { value: "quarter", label: "Este trimestre" },
-  { value: "year", label: "Este ano" },
-];
+const PERIOD_OPTIONS = FINANCE_PERIODS.map((value) => ({ value, label: financePeriodTitle(value) }));
 
 const METHOD_COLORS: Record<string, string> = {
   "M-Pesa": "#639922",
@@ -254,16 +251,11 @@ function DeltaChip({ value }: { value: number }) {
   );
 }
 
-function txStatusStyle(status: FinanceTransaction["status"]) {
+function txStatusStyle(status: FinanceTransactionStatus) {
   if (status === "PAID") return "bg-[#EAF3DE] text-[#173404]";
-  if (status === "PENDING") return "bg-[#FAEEDA] text-[#633806]";
+  if (status === "PENDING" || status === "REVIEW") return "bg-[#FAEEDA] text-[#633806]";
+  if (status === "CANCELLED") return "bg-[#E5E7EB] text-[#374151]";
   return "bg-[#FCEBEB] text-[#791F1F]";
-}
-
-function txStatusLabel(status: FinanceTransaction["status"]) {
-  if (status === "PAID") return "Pago";
-  if (status === "PENDING") return "Pendente";
-  return "Reembolsado";
 }
 
 function initials(name: string) {
@@ -301,11 +293,22 @@ function PulseDot() {
 
 function MetricCards({
   data,
+  growth,
+  period,
   isLoading,
 }: {
-  data: FinanceStats | null;
+  data: FinancePeriodTotals | null;
+  growth: number;
+  period: FinancePeriod;
   isLoading: boolean;
 }) {
+  if (!isLoading && !data) {
+    return (
+      <p className="admin-card p-5 text-sm text-[var(--color-text-secondary)]">
+        Não foi possível obter os totais do período escolhido.
+      </p>
+    );
+  }
   if (isLoading || !data) {
     return (
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -321,8 +324,8 @@ function MetricCards({
   const cards = [
     {
       label: "Receita bruta",
-      value: formatMoney(data.totalRevenue),
-      delta: data.totalRevenueDelta,
+      value: formatMoney(data.revenue),
+      delta: growth,
       helper: null,
       Icon: WalletIcon,
       bg: "rgba(232,67,26,0.1)",
@@ -330,61 +333,67 @@ function MetricCards({
     },
     {
       label: "Taxas PaySuite",
-      value: formatMoney(data.providerFeesTotal),
+      value: formatMoney(data.providerFees),
       delta: null,
-      helper: `${data.averageProviderFeePercentage.toFixed(2)}% da receita bruta`,
+      helper: `${data.providerFeePercentage.toFixed(2)}% da receita bruta`,
       Icon: ChartIcon,
       bg: "rgba(217,119,6,0.12)",
       fg: "#D97706",
     },
     {
-      label: "Receita líquida",
-      value: formatMoney(data.providerNetRevenue),
+      label: "Devoluções de produtos",
+      value: formatMoney(data.refunds),
       delta: null,
-      helper: "Valor líquido recebido após taxas gateway",
-      Icon: WalletIcon,
-      bg: "rgba(99,153,34,0.12)",
-      fg: "#639922",
-    },
-    {
-      label: "Taxa média gateway",
-      value: `${data.averageProviderFeePercentage.toFixed(2)}%`,
-      delta: null,
-      helper: "Média financeira PaySuite",
+      helper:
+        data.deliveryRefunds > 0
+          ? `Já pagas aos clientes. À parte: ${formatMoney(data.deliveryRefunds)} de taxas de entrega.`
+          : "Já pagas aos clientes. As encomendas canceladas já não contam na receita.",
       Icon: UsersIcon,
       bg: "rgba(55,138,221,0.12)",
       fg: "#378ADD",
     },
+    {
+      label: "Receita líquida",
+      value: formatMoney(data.netRevenue),
+      delta: null,
+      helper: "Receita bruta menos taxas e devoluções de produtos",
+      Icon: WalletIcon,
+      bg: "rgba(99,153,34,0.12)",
+      fg: "#639922",
+    },
   ];
 
   return (
-    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-      {cards.map((c) => (
-        <article key={c.label} className="admin-card p-5">
-          <div className="flex items-start justify-between gap-3">
-            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[var(--color-text-secondary)]">
-              {c.label}
-            </p>
-            <div
-              className="rounded-xl p-2.5"
-              style={{ background: c.bg, color: c.fg }}
-            >
-              <c.Icon className="h-4 w-4" />
+    <section className="space-y-3">
+      <p className="text-sm text-[var(--color-text-secondary)]">Valores do período: {financePeriodLabel(period)}</p>
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {cards.map((c) => (
+          <article key={c.label} className="admin-card p-5">
+            <div className="flex items-start justify-between gap-3">
+              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[var(--color-text-secondary)]">
+                {c.label}
+              </p>
+              <div
+                className="rounded-xl p-2.5"
+                style={{ background: c.bg, color: c.fg }}
+              >
+                <c.Icon className="h-4 w-4" />
+              </div>
             </div>
-          </div>
-          <h3 className="mt-3 font-[family-name:var(--font-sora)] text-2xl font-semibold text-[var(--color-text-primary)]">
-            {c.value}
-          </h3>
-          <div className="mt-3">
-            {c.delta === null ? (
-              <p className="text-xs font-semibold text-[var(--color-text-secondary)]">{c.helper}</p>
-            ) : (
-              <DeltaChip value={c.delta} />
-            )}
-          </div>
-        </article>
-      ))}
-    </div>
+            <h3 className="mt-3 font-[family-name:var(--font-sora)] text-2xl font-semibold text-[var(--color-text-primary)]">
+              {c.value}
+            </h3>
+            <div className="mt-3">
+              {c.delta === null ? (
+                <p className="text-xs font-semibold text-[var(--color-text-secondary)]">{c.helper}</p>
+              ) : (
+                <DeltaChip value={c.delta} />
+              )}
+            </div>
+          </article>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -392,9 +401,11 @@ function MetricCards({
 
 function BarChart({
   items,
+  period,
   isLoading,
 }: {
   items: FinanceChartItem[] | null;
+  period: FinancePeriod;
   isLoading: boolean;
 }) {
   const [animated, setAnimated] = useState(false);
@@ -416,7 +427,7 @@ function BarChart({
       <div className="mb-5 flex items-start justify-between gap-3">
         <div>
           <SectionEyebrow>Receita</SectionEyebrow>
-          <SectionTitle>Últimos 7 dias</SectionTitle>
+          <SectionTitle>{financePeriodTitle(period)}</SectionTitle>
         </div>
         {isLoading && <PulseDot />}
       </div>
@@ -488,7 +499,7 @@ function BarChart({
 
           <div className="mt-4 flex items-center justify-between rounded-xl border border-[var(--color-border)] bg-[var(--color-background-tertiary)] px-4 py-3">
             <span className="text-sm text-[var(--color-text-secondary)]">
-              Total da semana
+              Total do período
             </span>
             <strong className="font-[family-name:var(--font-sora)] text-lg text-[var(--color-text-primary)]">
               {formatMoney(weekTotal)}
@@ -510,9 +521,11 @@ function BarChart({
 
 function DonutChart({
   data,
+  period,
   isLoading,
 }: {
   data: RevenueByType | null;
+  period: FinancePeriod;
   isLoading: boolean;
 }) {
   const total = data ? data.external + data.internal + data.commissions : 0;
@@ -551,7 +564,7 @@ function DonutChart({
     <section className="admin-card p-6">
       <div className="mb-5">
         <SectionEyebrow>Distribuição</SectionEyebrow>
-        <SectionTitle>Receita por tipo</SectionTitle>
+        <SectionTitle>Receita por tipo ({financePeriodLabel(period)})</SectionTitle>
       </div>
 
       {isLoading ? (
@@ -730,7 +743,7 @@ function TransactionsTable({
                     <span
                       className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${txStatusStyle(tx.status)}`}
                     >
-                      {txStatusLabel(tx.status)}
+                      {financeTransactionLabel(tx.status)}
                     </span>
                   </td>
                 </tr>
@@ -793,7 +806,7 @@ function KPICards({
       <section className="admin-card p-6">
         <div className="mb-5">
           <SectionEyebrow>Performance</SectionEyebrow>
-          <SectionTitle>Indicadores chave</SectionTitle>
+          <SectionTitle>Indicadores chave (desde o início)</SectionTitle>
         </div>
         <div className="grid grid-cols-2 gap-4">
           {Array.from({ length: 4 }).map((_, i) => (
@@ -862,7 +875,7 @@ function KPICards({
     <section className="admin-card p-6">
       <div className="mb-5">
         <SectionEyebrow>Performance</SectionEyebrow>
-        <SectionTitle>Indicadores chave</SectionTitle>
+        <SectionTitle>Indicadores chave (desde o início)</SectionTitle>
       </div>
       <div className="grid grid-cols-2 gap-4">
         {kpis.map((kpi) => {
@@ -916,7 +929,7 @@ function TopClients({
     <section className="admin-card p-6">
       <div className="mb-5">
         <SectionEyebrow>Ranking</SectionEyebrow>
-        <SectionTitle>Melhores clientes</SectionTitle>
+        <SectionTitle>Melhores clientes (desde o início)</SectionTitle>
       </div>
 
       <div className="space-y-3">
@@ -960,7 +973,7 @@ function TopClients({
 
         {!clients?.length && !isLoading && (
           <p className="rounded-[16px] border border-dashed border-[var(--color-border-strong)] px-4 py-6 text-center text-sm text-[var(--color-text-secondary)]">
-            Sem dados de clientes para este período.
+            Ainda sem dados de clientes.
           </p>
         )}
       </div>
@@ -989,7 +1002,7 @@ function PaymentMethods({
     <section className="admin-card p-6">
       <div className="mb-5">
         <SectionEyebrow>Pagamentos</SectionEyebrow>
-        <SectionTitle>Métodos de pagamento</SectionTitle>
+        <SectionTitle>Métodos de pagamento (desde o início)</SectionTitle>
       </div>
 
       <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-4">
@@ -1078,7 +1091,7 @@ function DiscountsSection({
           </p>
         </div>
         <div className="rounded-[16px] border border-[var(--color-border)] bg-[var(--color-background-tertiary)] px-4 py-3 text-right">
-          <p className="text-xs uppercase tracking-[0.14em] text-[var(--color-text-secondary)]">Receita líquida</p>
+          <p className="text-xs uppercase tracking-[0.14em] text-[var(--color-text-secondary)]">Receita após descontos (desde o início)</p>
           <strong className="font-[family-name:var(--font-sora)] text-xl text-[var(--color-text-primary)]">
             {formatMoney(summary?.netRevenue ?? 0)}
           </strong>
@@ -1169,7 +1182,7 @@ function RevenueBreakdown({ data, isLoading }: { data: FinanceStats | null; isLo
   const panels = [
     {
       title: "Facturação acumulada",
-      copy: "Tudo o que foi confirmado e pago em MZN.",
+      copy: "Tudo o que foi confirmado e pago em MZN, desde o início. Sem descontar taxas nem devoluções.",
       lead: data.totalRevenue,
       chips: [
         { label: "Mercadoria comprada", value: data.totalMerchandise },
@@ -1593,7 +1606,7 @@ function CostBreakdownSection({
     <section className="space-y-4">
       <div>
         <SectionEyebrow>Tesouraria</SectionEyebrow>
-        <SectionTitle>Custos e retiradas sob controlo</SectionTitle>
+        <SectionTitle>Custos e retiradas sob controlo (desde o início)</SectionTitle>
         <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
           Junta a leitura da operação com o registo de saídas para controlar caixa, contas e retiradas num só lugar.
         </p>
@@ -2048,6 +2061,7 @@ export function FinanceView() {
   const [error, setError] = useState("");
 
   const [stats, setStats] = useState<FinanceStats | null>(null);
+  const [periodTotals, setPeriodTotals] = useState<FinancePeriodTotals | null>(null);
   const [chart, setChart] = useState<FinanceChartItem[] | null>(null);
   const [transactions, setTransactions] = useState<FinanceTransaction[] | null>(null);
   const [kpis, setKpis] = useState<FinanceKPIs | null>(null);
@@ -2069,6 +2083,7 @@ export function FinanceView() {
       ]);
 
       setStats(payload.stats);
+      setPeriodTotals(payload.period);
       setChart(payload.chart);
       setTransactions(payload.transactions);
       setKpis(payload.kpis);
@@ -2105,7 +2120,7 @@ export function FinanceView() {
       a.click();
       URL.revokeObjectURL(url);
     } catch {
-      // fail silently — server likely not implemented yet
+      setError("Não foi possível gerar o ficheiro. Tenta novamente.");
     }
   }
 
@@ -2121,7 +2136,7 @@ export function FinanceView() {
       a.click();
       URL.revokeObjectURL(url);
     } catch {
-      // fail silently — server likely not implemented yet
+      setError("Não foi possível gerar o ficheiro. Tenta novamente.");
     }
   }
 
@@ -2183,7 +2198,7 @@ export function FinanceView() {
         </div>
       )}
 
-      <MetricCards data={stats} isLoading={isLoading} />
+      <MetricCards data={periodTotals} growth={stats?.totalRevenueDelta ?? 0} period={period} isLoading={isLoading} />
 
       <WeightFinanceSection period={period} />
 
@@ -2194,8 +2209,8 @@ export function FinanceView() {
       <KeyPercentagesAndChannels data={stats} isLoading={isLoading} />
 
       <div className="grid gap-6 xl:grid-cols-[1.5fr_1fr]">
-        <BarChart items={chart} isLoading={isLoading} />
-        <DonutChart data={revenueByType} isLoading={isLoading} />
+        <BarChart items={chart} period={period} isLoading={isLoading} />
+        <DonutChart data={revenueByType} period={period} isLoading={isLoading} />
       </div>
 
       <TransactionsTable transactions={transactions} isLoading={isLoading} />

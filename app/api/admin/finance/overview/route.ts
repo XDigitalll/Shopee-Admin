@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { fetchBackend, jsonError, parseBackendJson, relayAuthFailure } from "@/app/api/admin/_utils";
+import { financePeriodTotals, type FinancePeriodTotals } from "@/lib/admin/finance-period";
 import { financeTransactionStatus } from "@/lib/admin/finance-transactions";
 
 type BackendStats = {
@@ -20,6 +21,7 @@ type BackendStats = {
   totalDelivery?: number;
   todayDelivery?: number;
   pendingPayments?: number;
+  period?: Partial<FinancePeriodTotals> | null;
 };
 
 type BackendDashboard = {
@@ -211,7 +213,10 @@ export async function GET(request: NextRequest) {
     dashboard.todaySiteRevenueSharePercentage ?? (todayRevenue > 0 ? (todayCommission / todayRevenue) * 100 : 0)
   );
 
+  const periodTotals = financePeriodTotals(stats.period);
+
   return NextResponse.json({
+    period: periodTotals,
     stats: {
       totalRevenue,
       grossRevenue: Number(stats.grossRevenue ?? kpis.grossRevenue ?? totalRevenue),
@@ -305,9 +310,9 @@ export async function GET(request: NextRequest) {
       percentage: Number(method.percentage ?? 0),
     })),
     revenueByType: {
-      external: Number(dashboard.externalSales ?? stats.totalRevenue ?? 0),
-      internal: Number(dashboard.internalSales ?? 0),
-      commissions: Number(stats.totalCommission ?? dashboard.totalSiteRevenue ?? 0),
+      external: periodTotals?.externalSales ?? 0,
+      internal: periodTotals?.internalSales ?? 0,
+      commissions: periodTotals?.commission ?? 0,
     },
     costBreakdown: {
       siteTax: Number(costBreakdown.totalSiteTax ?? 0),

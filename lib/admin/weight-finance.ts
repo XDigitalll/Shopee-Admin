@@ -35,22 +35,6 @@ export type WeightFinanceReport = {
   movementsTotal: number;
 };
 
-const PERIOD_LABELS: Record<string, string> = {
-  week: "últimos 7 dias",
-  month: "último mês",
-  quarter: "últimos 3 meses",
-  year: "último ano",
-};
-
-/** O backend trata um período desconhecido como "month". */
-export function weightPeriod(period: string | null | undefined) {
-  return period && Object.hasOwn(PERIOD_LABELS, period) ? period : "month";
-}
-
-export function weightPeriodLabel(period: string | null | undefined) {
-  return PERIOD_LABELS[weightPeriod(period)];
-}
-
 export function weightMethodLabel(method: string | null | undefined) {
   if (method === "BANK_TRANSFER") return "Transferência";
   if (method === "COUNTER") return "Balcão";
