@@ -126,6 +126,8 @@ export type ActionField = {
   maxLength?: number;
   /** So mostra o campo quando a condicao e verdadeira. */
   when?: (values: Record<string, string>) => boolean;
+  /** Campo próprio (ex.: tabela de escalões): recebe e devolve o valor em texto e trata das suas etiquetas. */
+  render?: (value: string, onChange: (value: string) => void) => ReactNode;
 };
 
 export type ActionRequest = {
@@ -185,7 +187,11 @@ function ActionDialogBody({ request, onClose, onDone }: { request: ActionRequest
       onCancel={() => (pending ? undefined : onClose())}
     >
       <div className="space-y-3">
-        {visible.map((field) => (
+        {visible.map((field) => field.render ? (
+          <div key={field.name}>
+            {field.render(values[field.name] ?? "", (value) => setValues((current) => ({ ...current, [field.name]: value })))}
+          </div>
+        ) : (
           <Field key={field.name} label={field.required ? `${field.label} *` : field.label} hint={field.hint}>
             {field.kind === "textarea" ? (
               <textarea

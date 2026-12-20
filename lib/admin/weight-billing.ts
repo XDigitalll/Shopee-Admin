@@ -275,6 +275,8 @@ export type WeightCorrectionView = {
   oldWeightKg: Money;
   newWeightKg: Money;
   ratePerKg: Money;
+  /** Preço por kg do escalão do novo peso (igual ao anterior se não mudou de escalão). */
+  newRatePerKg?: Money;
   oldAmountMzn: Money;
   newAmountMzn: Money;
   differenceMzn: Money;
@@ -344,6 +346,8 @@ export type WeightCancellationRefundView = {
 export type WeightRateView = {
   id: number;
   ratePerKg: Money;
+  /** Escalões por peso do pacote; um preço único é um só escalão. `ratePerKg` é o do primeiro. */
+  tiers?: { upToKg: number | string | null; ratePerKg: Money }[] | null;
   currency: string | null;
   effectiveFrom: string | null;
   /** Interna das Finanças: só FINANCE_MANAGER e SUPER_ADMIN a recebem. */
@@ -410,7 +414,7 @@ export type WeightPackageReceived = { packageId: number; packageNo: number };
 
 // Fases 3.1 e 3.2: escritas (POST, Idempotency-Key estável via billingWrite).
 
-/** Nova tarifa por kg (JSON {ratePerKg, effectiveFrom?, note?}). Mesmo caminho da consulta, método POST. */
+/** Nova tarifa por kg (JSON {tiers, effectiveFrom?, note?}). Mesmo caminho da consulta, método POST. */
 export function weightDefineRatePath() {
   return `${WEIGHT_API}/rates`;
 }
@@ -1395,6 +1399,7 @@ export const WEIGHT_SWITCH_API = "/api/super-admin/weight-billing/switch";
 export type WeightSwitchView = {
   enabled: boolean;
   currentRatePerKg: Money;
+  currentRateTiers?: { upToKg: number | string | null; ratePerKg: Money }[] | null;
   lastChange: { changedBy: string | null; changedAt: string | null; reason: string | null } | null;
 };
 
@@ -1484,4 +1489,75 @@ export function waitingLabel(days: number) {
 export function remindersLabel(count: number | null | undefined) {
   if (!count) return "sem lembretes enviados";
   return count === 1 ? "1 lembrete enviado" : `${count} lembretes enviados`;
+}
+
+// --- Escalões da tarifa por kg ---
+// Tarifa por kg com escalões de peso. Cada pacote paga todo o seu peso ao preço do escalão em que cai; o limite pertence
+// ao escalão de baixo ("até 5 kg" inclui os 5 kg). O último escalão nunca tem limite.
+
+export const MAX_WEIGHT_TIERS = 10;
+
+/** Como vem do backend; um preço único é um só escalão sem limite. */
+export type WeightTier = { upToKg: number | string | null; ratePerKg: number | string | null };
+
+/** Uma linha do formulário, tal como foi escrita. `upToKg` do último escalão é ignorado. */
+export type TierRow = { upToKg: string; ratePerKg: string };
+
+const kgText = (value: number | string) =>
+  `${new Intl.NumberFormat("pt-PT", { maximumFractionDigits: 3, useGrouping: false }).format(Number(value))} kg`;
+
+/** "Até 5 kg", "Mais de 5 até 10 kg", "Acima de 10 kg" ou "Qualquer peso". */
+export function tierRangeLabel(tiers: readonly { upToKg: number | string | null }[], index: number) {
+  const from = index > 0 ? tiers[index - 1].upToKg : null;
+  const to = index < tiers.length - 1 ? tiers[index].upToKg : null;
+  const has = (value: number | string | null): value is number | string => value !== null && value !== "";
+  if (has(from) && has(to)) return `Mais de ${kgText(from).replace(" kg", "")} até ${kgText(to)}`;
+  if (has(to)) return `Até ${kgText(to)}`;
+  if (has(from)) return `Acima de ${kgText(from)}`;
+  return tiers.length === 1 ? "Qualquer peso" : "Sem limite de peso";
+}
+
+export function rateTiers(rate: { tiers?: WeightTier[] | null; ratePerKg: number | string | null }): WeightTier[] {
+  return rate.tiers?.length ? rate.tiers : [{ upToKg: null, ratePerKg: rate.ratePerKg }];
+}
+
+const inputText = (value: number | string | null) => (value === null || value === "" ? "" : String(Number(value)).replace(".", ","));
+
+/** Começa com a tabela em vigor, para se editar; sem tarifa, três linhas vazias. */
+export function initialTierRows(tiers: WeightTier[] | null | undefined): TierRow[] {
+  if (!tiers?.length) return Array.from({ length: 3 }, () => ({ upToKg: "", ratePerKg: "" }));
+  return tiers.map((tier) => ({ upToKg: inputText(tier.upToKg), ratePerKg: inputText(tier.ratePerKg) }));
+}
+
+export type ParsedTiers = { tiers: { upToKg: string | null; ratePerKg: string }[]; error: null } | { tiers: null; error: string };
+
+export function parseTierRows(rows: readonly TierRow[]): ParsedTiers {
+  const fail = (error: string): ParsedTiers => ({ tiers: null, error });
+  if (rows.length === 0 || rows.length > MAX_WEIGHT_TIERS) return fail(`Indique entre 1 e ${MAX_WEIGHT_TIERS} escalões.`);
+  const tiers: { upToKg: string | null; ratePerKg: string }[] = [];
+  for (const [index, row] of rows.entries()) {
+    const last = index === rows.length - 1;
+    const upToKg = last ? null : parseWeightKgInput(row.upToKg);
+    if (!last && !upToKg) return fail(`Escalão ${index + 1}: indique até quantos kg vai (ex.: 5 ou 7,5).`);
+    const ratePerKg = parseMoneyInput(row.ratePerKg);
+    if (!ratePerKg) return fail(`Escalão ${index + 1}: indique o preço por kg (ex.: 300,00).`);
+    const previous = tiers.at(-1)?.upToKg;
+    if (upToKg && previous && Number(upToKg) <= Number(previous)) {
+      return fail(`Escalão ${index + 1}: o limite tem de ser maior do que ${kgText(previous)}.`);
+    }
+    tiers.push({ upToKg, ratePerKg });
+  }
+  return { tiers, error: null };
+}
+
+/** Limites em que um pacote um pouco mais pesado paga menos no total (para avisar antes de guardar). */
+export function tierPriceDrops(rows: readonly TierRow[]) {
+  const { tiers } = parseTierRows(rows);
+  if (!tiers) return [];
+  return tiers.slice(0, -1).flatMap((tier, index) => {
+    const limit = Number(tier.upToKg);
+    const at = limit * Number(tier.ratePerKg);
+    const above = limit * Number(tiers[index + 1].ratePerKg);
+    return above < at ? [{ limit: kgText(limit), at, above }] : [];
+  });
 }

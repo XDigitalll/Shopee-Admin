@@ -521,7 +521,7 @@ test("ligacao de voltar: area de toque de 44 px e a mesma nas paginas de peso", 
 
 test("tarifas: valor por kg numa linha, cartoes no telemovel, nota longa sem pedido extra", () => {
   const rates = read("components/admin/weight/weight-rates-view.tsx");
-  assert.match(rates, /<span className="whitespace-nowrap">\{money\(rate\.ratePerKg/);
+  assert.match(read("components/admin/weight/weight-tier-table.tsx"), /<span className="whitespace-nowrap">\{money\(tiers\[0\]\.ratePerKg/);
   assert.match(rates, /<ul className="space-y-3 md:hidden">/);
   assert.match(rates, /className="hidden overflow-x-auto md:block"/);
   // A nota completa ja vem na resposta (so para quem o backend a envia): o botao so expande o texto.
