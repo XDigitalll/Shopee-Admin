@@ -874,6 +874,7 @@ function cancellationRefundDialog(view: OrderView, exceptional: boolean, onDone:
     title: "Pedir a devolução do peso",
     message: [
       `A encomenda foi cancelada e ainda se podem devolver até ${money(available)} do peso já pago. Pode devolver tudo ou só uma parte.`,
+      "A partir deste pedido nenhum pacote da encomenda é entregue, mesmo que a devolução seja parcial.",
       "Depois, outra pessoa das Finanças aprova na ficha financeira (sem auto-aprovação) e o cliente confirma para onde quer receber.",
       exceptional ? "Como SUPER_ADMIN, o motivo fica registado como intervenção excepcional." : "",
     ]
@@ -1678,6 +1679,12 @@ function PickupsSection({ view, actions }: { view: OrderView; actions: Actions }
         ) : null
       }
     >
+      {view.pickupBlockedByRefund ? (
+        <p className="mb-3 rounded-2xl bg-[var(--color-background-tertiary)] px-4 py-3 text-sm text-[var(--color-text-secondary)]">
+          Entrega bloqueada: há uma devolução do peso desta encomenda cancelada. Os pacotes só voltam a poder sair se as
+          Finanças rejeitarem ou anularem a devolução.
+        </p>
+      ) : null}
       {list.length === 0 ? (
         <EmptyNote>Ainda não houve levantamentos.</EmptyNote>
       ) : (

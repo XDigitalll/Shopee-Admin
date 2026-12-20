@@ -323,6 +323,8 @@ export type WeightOrderView = {
   chargesDueOnDelivery?: WeightDueChargeView[] | null;
   /** Fase 3.12: a encomenda foi cancelada (já não aceita cobranças, dispensas nem pagamentos). */
   orderCancelled?: boolean;
+  /** Devolução do peso em curso ou paga numa encomenda cancelada: nenhum pacote é entregue. */
+  pickupBlockedByRefund?: boolean;
   /** Fase 3.12: peso já pago numa encomenda cancelada (só quem vê a parte interna das Finanças). */
   cancellationRefund?: WeightCancellationRefundView | null;
 };
@@ -1335,9 +1337,9 @@ export function pickupKindLabel(pickup: Pick<WeightPickupView, "kind" | "courier
  * - entregar no balcão: quem tem HAND_OVER_PACKAGES e há pacotes prontos;
  * - código novo: quem tem REGENERATE_PICKUP_CODE (Apoio ao Cliente) e a encomenda já tem pacotes.
  */
-export function pickupActions(view: Pick<WeightOrderView, "allowedOperations" | "packages">) {
+export function pickupActions(view: Pick<WeightOrderView, "allowedOperations" | "packages" | "pickupBlockedByRefund">) {
   return {
-    handOver: Boolean(allowedOperation(view, "HAND_OVER_PACKAGES")) && pickablePackages(view).length > 0,
+    handOver: !view.pickupBlockedByRefund && Boolean(allowedOperation(view, "HAND_OVER_PACKAGES")) && pickablePackages(view).length > 0,
     regenerate: Boolean(allowedOperation(view, "REGENERATE_PICKUP_CODE")) && (view.packages ?? []).length > 0,
   };
 }

@@ -11,6 +11,7 @@ import {
   cancellationRefundActions,
   chargeActions,
   parseRefundAmount,
+  pickupActions,
   settlementChoices,
   settlementExecutionActions,
   waiverActions,
@@ -82,6 +83,16 @@ test("devolução do peso: só das Finanças, com dinheiro disponível e uma de 
   // Uma devolução parcial já paga, ou uma rejeitada, não impede pedir o que falta.
   assert.equal(cancellationRefundActions(view({ refunds: [item("PAID", true)] })).request, true);
   assert.equal(cancellationRefundActions(view({ refunds: [item("REJECTED", false)] })).request, true);
+});
+
+test("devolução em curso: a entrega ao balcão fica bloqueada e a página diz porquê", () => {
+  const view = {
+    ...ops("HAND_OVER_PACKAGES"), orderCancelled: true,
+    packages: [{ id: 1, packageNo: 1, readyForPickup: true, pickupStatus: "AWAITING_PICKUP" }],
+  };
+  assert.equal(pickupActions({ ...view, pickupBlockedByRefund: false }).handOver, true);
+  assert.equal(pickupActions({ ...view, pickupBlockedByRefund: true }).handOver, false);
+  assert.match(read("components/admin/weight/weight-order-view.tsx"), /view\.pickupBlockedByRefund \? \(/);
 });
 
 test("devolução do peso: valor total ou parcial, nunca acima do disponível", () => {
