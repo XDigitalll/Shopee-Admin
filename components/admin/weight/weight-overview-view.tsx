@@ -11,6 +11,7 @@ import { WeightCustomerMessages } from "@/components/admin/weight/weight-notific
 import { OverdueCharges, PendingPayments } from "@/components/admin/weight/weight-queues";
 import { WeightSwitch } from "@/components/admin/weight/weight-switch-view";
 import { ShortfallList, resolveShortfallDialog } from "@/components/admin/weight/weight-order-view";
+import { WeightTierTable } from "@/components/admin/weight/weight-tier-table";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { canPerform, hasPermission } from "@/lib/admin/permissions";
 import {
@@ -258,7 +259,7 @@ function CurrentRate() {
       {data ? (
         data.current ? (
           <div className="grid gap-4 sm:grid-cols-2">
-            <Fact label="Tarifa">{money(data.current.ratePerKg, data.current.currency ?? "MZN")} / kg</Fact>
+            <Fact label="Tarifa"><WeightTierTable rate={data.current} /></Fact>
             <Fact label="Em vigor desde">{dateTime(data.current.effectiveFrom)}</Fact>
           </div>
         ) : (

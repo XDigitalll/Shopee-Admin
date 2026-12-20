@@ -1997,7 +1997,11 @@ function FinanceSection({ view, actions }: { view: OrderView; actions: Actions }
                 <span className="font-semibold">Pacote {correction.packageNo !== null ? `#${correction.packageNo}` : "--"}</span>
                 <WeightPill group="correction" code={correction.status} />
                 <span>
-                  {formatKg(correction.oldWeightKg)} → {formatKg(correction.newWeightKg)} · diferença {money(correction.differenceMzn)}
+                  {formatKg(correction.oldWeightKg)} → {formatKg(correction.newWeightKg)}
+                  {correction.newRatePerKg != null && Number(correction.newRatePerKg) !== Number(correction.ratePerKg)
+                    ? ` · tarifa ${money(correction.ratePerKg)} → ${money(correction.newRatePerKg)} / kg`
+                    : ""}{" "}
+                  · diferença {money(correction.differenceMzn)}
                 </span>
                 {correction.photoId !== null ? (
                   <WeightFileButton target={{ kind: "photo", photoId: correction.photoId }} label="Fotografia da correcção" />

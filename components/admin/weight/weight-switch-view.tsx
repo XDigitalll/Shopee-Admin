@@ -5,6 +5,7 @@ import { useState } from "react";
 import { ActionDialog, EmptyNote, Fact, Section, billingWrite, dateTime, money, smallButton, type ActionRequest } from "@/components/admin/billing/ui";
 import { AdminBanner } from "@/components/admin/feedback-state";
 import { WeightLoadError, WeightLoading, useWeightResource } from "@/components/admin/weight/weight-common";
+import { WeightTierTable } from "@/components/admin/weight/weight-tier-table";
 import {
   WEIGHT_REASON_MIN,
   WEIGHT_SWITCH_API,
@@ -12,6 +13,8 @@ import {
   requiredReason,
   weightWriteErrorMessage,
   type WeightSwitchView,
+  rateTiers,
+  tierRangeLabel,
 } from "@/lib/admin/weight-billing";
 
 /**
@@ -29,7 +32,7 @@ export function WeightSwitch() {
     setDialog({
       title: enabled ? "Ligar a cobrança por peso" : "Desligar a cobrança por peso",
       message: enabled
-        ? `As encomendas externas criadas a partir de agora pagam o peso à parte, à chegada a Maputo (tarifa actual: ${money(current.currentRatePerKg)} por kg), e deixam de ter comissão na cotação. As encomendas que já existem não mudam.`
+        ? `As encomendas externas criadas a partir de agora pagam o peso à parte, à chegada a Maputo (tarifa actual: ${rateTiers({ tiers: current.currentRateTiers, ratePerKg: current.currentRatePerKg }).map((tier, index, all) => `${tierRangeLabel(all, index).toLowerCase()}, ${money(tier.ratePerKg)} por kg`).join("; ")}), e deixam de ter comissão na cotação. As encomendas que já existem não mudam.`
         : "As encomendas externas criadas a partir de agora voltam à cotação habitual, com comissão. As encomendas que já estão a ser cobradas por peso continuam assim até ao fim.",
       confirmLabel: enabled ? "Ligar" : "Desligar",
       danger: !enabled,
@@ -82,7 +85,7 @@ export function WeightSwitch() {
             <Fact label="Cobrança por peso">
               <strong>{data.enabled ? "Ligada" : "Desligada"}</strong>
             </Fact>
-            <Fact label="Tarifa em vigor">{canSwitchOn(data) ? `${money(data.currentRatePerKg)} / kg` : "Sem tarifa"}</Fact>
+            <Fact label="Tarifa em vigor">{canSwitchOn(data) ? <WeightTierTable rate={{ tiers: data.currentRateTiers, ratePerKg: data.currentRatePerKg }} /> : "Sem tarifa"}</Fact>
             <Fact label="Última alteração">
               {data.lastChange ? `${dateTime(data.lastChange.changedAt)} · ${data.lastChange.changedBy ?? "--"}` : "Nunca alterada"}
             </Fact>

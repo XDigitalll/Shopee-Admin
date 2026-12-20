@@ -10,19 +10,17 @@ import {
   StatusPill,
   billingWrite,
   dateTime,
-  money,
   primaryButton,
   type ActionRequest,
 } from "@/components/admin/billing/ui";
 import { AdminBanner } from "@/components/admin/feedback-state";
 import { WeightBackLink, WeightLoadError, WeightLoading, text, useWeightResource } from "@/components/admin/weight/weight-common";
+import { WeightTierEditor, WeightTierTable } from "@/components/admin/weight/weight-tier-table";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { hasPermission } from "@/lib/admin/permissions";
 import {
-  MONEY_INPUT_ERROR,
   WEIGHT_REASON_MIN,
   localDateTimeToIso,
-  parseMoneyInput,
   rateTiming,
   weightDefineRatePath,
   weightRatesPath,
@@ -30,6 +28,10 @@ import {
   type WeightRateDefined,
   type WeightRatesView as RatesView,
   type WeightRateView,
+  initialTierRows,
+  parseTierRows,
+  rateTiers,
+  type TierRow,
 } from "@/lib/admin/weight-billing";
 
 const DENIED = "O seu cargo não consulta as tarifas da cobrança por peso.";
@@ -44,14 +46,22 @@ const TIMING: Record<ReturnType<typeof rateTiming>, { label: string; tone: "succ
  * Nova tarifa (fase 3.1). Nunca altera nem apaga as anteriores; pode valer já ou a partir de uma data futura. Na
  * intervenção excepcional do SUPER_ADMIN a nota é o motivo e é obrigatória (decisão de 2026-12-17).
  */
-function defineRateRequest(exceptional: boolean, onDone: (result: WeightRateDefined) => void): ActionRequest {
+function defineRateRequest(exceptional: boolean, current: WeightRateView | null, onDone: (result: WeightRateDefined) => void): ActionRequest {
   return {
     title: "Definir nova tarifa por kg",
     message:
       "A nova tarifa aplica-se aos pacotes pesados a partir da data indicada. Os pacotes já pesados mantêm a tarifa que tinham.",
     confirmLabel: "Guardar tarifa",
     fields: [
-      { name: "ratePerKg", label: "Tarifa (MZN por kg)", required: true, inputMode: "decimal", maxLength: 18, hint: "Ex.: 850,00" },
+      {
+        name: "tiers",
+        label: "Preço por kg",
+        required: true,
+        initial: JSON.stringify(initialTierRows(current ? rateTiers(current) : null)),
+        render: (value, onChange) => (
+          <WeightTierEditor rows={JSON.parse(value) as TierRow[]} onChange={(rows) => onChange(JSON.stringify(rows))} />
+        ),
+      },
       { name: "effectiveFrom", label: "Em vigor a partir de", kind: "datetime", hint: "Vazio = a partir de agora. Não pode ser uma data passada." },
       {
         name: "note",
@@ -64,15 +74,15 @@ function defineRateRequest(exceptional: boolean, onDone: (result: WeightRateDefi
       },
     ],
     submit: async (values) => {
-      const ratePerKg = parseMoneyInput(values.ratePerKg ?? "");
-      if (!ratePerKg) throw new Error(MONEY_INPUT_ERROR);
+      const parsed = parseTierRows(JSON.parse(values.tiers) as TierRow[]);
+      if (parsed.error !== null) throw new Error(parsed.error);
       const effectiveFrom = localDateTimeToIso(values.effectiveFrom);
       if (effectiveFrom === undefined) throw new Error("Data de início inválida. Indique a data e a hora.");
       const note = String(values.note ?? "").trim();
       if (exceptional && note.length < WEIGHT_REASON_MIN) {
         throw new Error(`Indique o motivo da intervenção (mínimo ${WEIGHT_REASON_MIN} caracteres).`);
       }
-      const body: Record<string, unknown> = { ratePerKg };
+      const body: Record<string, unknown> = { tiers: parsed.tiers };
       if (effectiveFrom) body.effectiveFrom = effectiveFrom;
       if (note) body.note = note;
       try {
@@ -94,8 +104,8 @@ export function WeightRatesView() {
   function openDefine(rates: RatesView) {
     setNotice("");
     setDialog(
-      defineRateRequest(rates.defineIsExceptional, (result) =>
-        setNotice(`Tarifa de ${money(result.ratePerKg)} / kg guardada, em vigor a partir de ${dateTime(result.effectiveFrom)}.`),
+      defineRateRequest(rates.defineIsExceptional, rates.current, (result) =>
+        setNotice(`Tarifa guardada, em vigor a partir de ${dateTime(result.effectiveFrom)}.`),
       ),
     );
   }
@@ -146,7 +156,7 @@ function Body({ rates, now, onDefine }: { rates: RatesView; now: number; onDefin
         {rates.current ? (
           <div className="grid gap-4 sm:grid-cols-3">
             <Fact label="Tarifa">
-              <RatePerKg rate={rates.current} />
+              <WeightTierTable rate={rates.current} />
             </Fact>
             <Fact label="Em vigor desde">{dateTime(rates.current.effectiveFrom)}</Fact>
             {rates.current.superAdminIntervention ? (
@@ -210,11 +220,6 @@ function Body({ rates, now, onDefine }: { rates: RatesView; now: number; onDefin
 
 type RateProps = { rate: WeightRateView; current: WeightRateView | null; now: number; internal: boolean };
 
-/** "450,00 MZN / kg" sempre numa linha. */
-function RatePerKg({ rate }: { rate: WeightRateView }) {
-  return <span className="whitespace-nowrap">{money(rate.ratePerKg, rate.currency ?? "MZN")} / kg</span>;
-}
-
 function RatePills({ rate, current, now }: Omit<RateProps, "internal">) {
   const timing = TIMING[rateTiming(rate, current, now)];
   return (
@@ -253,7 +258,7 @@ function RateRow({ rate, current, now, internal }: RateProps) {
   return (
     <tr className="border-t border-[var(--color-border)] align-top">
       <td className="py-2 pr-3 font-semibold">
-        <RatePerKg rate={rate} />
+        <WeightTierTable rate={rate} />
       </td>
       <td className="whitespace-nowrap py-2 pr-3">{dateTime(rate.effectiveFrom)}</td>
       <td className="py-2 pr-3">
@@ -274,9 +279,9 @@ function RateCard({ rate, current, now, internal }: RateProps) {
   return (
     <li className="rounded-2xl border border-[var(--color-border)] p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-sm font-semibold text-[var(--color-text-primary)]">
-          <RatePerKg rate={rate} />
-        </span>
+        <div className="text-sm font-semibold text-[var(--color-text-primary)]">
+          <WeightTierTable rate={rate} />
+        </div>
         <RatePills rate={rate} current={current} now={now} />
       </div>
       <div className="mt-3 grid grid-cols-2 gap-3">
