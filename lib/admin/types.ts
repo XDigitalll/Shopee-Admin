@@ -302,6 +302,8 @@ export type ExternalOrderDraft = {
   baseAmount: number;
   routeId?: number | null;
   shippingFee: number;
+  /** Esta compra tem frete? Ausente (rascunhos antigos) = tem, se houver valor. */
+  freightEnabled?: boolean;
   currency: string;
   commissionPercentage: number;
   returnRiskPercentage: number;
@@ -317,8 +319,8 @@ export type ExternalOrderDraft = {
   linePrices?: Record<string, number>;
   /** Cotacao com varias rotas: rota escolhida para cada produto (por id da linha). */
   lineRoutes?: Record<string, number | null>;
-  /** Ajustes por rota (por id da rota): cambio manual e transporte. */
-  routeAdjustments?: Record<string, { exchangeRate?: number | null; shippingFee?: number | null }>;
+  /** Ajustes por rota (por id da rota): cambio manual e frete. */
+  routeAdjustments?: Record<string, { exchangeRate?: number | null; shippingFee?: number | null; freightEnabled?: boolean }>;
 };
 
 export type QuoteDefaultsResponse = {
@@ -514,6 +516,8 @@ export type QuoteSubmissionPayload = {
   baseAmount: number;
   routeId?: number | null;
   shippingFee: number;
+  /** false = sem frete: o backend não usa o valor da rota. */
+  shippingEnabled: boolean;
   currency: string;
   commissionPercentage: number;
   returnRiskPercentage: number;
@@ -527,7 +531,7 @@ export type QuoteSubmissionPayload = {
   /** Cotacao por produto: o backend calcula baseAmount = soma de preco x quantidade. */
   lines?: { lineId: number; unitPrice: number; routeId?: number | null }[];
   /** Cotacao com varias rotas: ajustes por rota (cambio manual, transporte). */
-  routeGroups?: { routeId: number; exchangeRate?: number; shippingFee?: number }[];
+  routeGroups?: { routeId: number; exchangeRate?: number; shippingFee?: number; shippingEnabled?: boolean; commissionPercentage?: number }[];
 };
 
 export type QuoteSendOptions = {

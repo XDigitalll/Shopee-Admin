@@ -109,8 +109,8 @@ test("cotação por peso: sem comissão e com a etiqueta da loja oficial; as out
   assert.equal(quoteShippingLabel(false, "Envio"), "Envio");
   const route = { id: 1, currencyCode: "ZAR", shippingFee: 100, riskPercent: 5, customsType: "PERCENT", customsValue: 10, sitePercent: 15 };
   const group = { routeId: 1, lines: [{ id: 1, quantity: 1 }] };
-  const usual = previewRouteGroup(group, withoutSiteFee(route, "sitePercent", false), { 1: 1000 }, 3.5);
-  const weight = previewRouteGroup(group, withoutSiteFee(route, "sitePercent", true), { 1: 1000 }, 3.5);
+  const usual = previewRouteGroup(group, route, { 1: 1000 }, 3.5);
+  const weight = previewRouteGroup(group, withoutSiteFee(route, "sitePercent"), { 1: 1000 }, 3.5);
   assert.equal(usual.siteMzn, 525);
   assert.equal(weight.siteMzn, 0);
   // O envio mantém-se na cotação com a mesma conta; só a comissão desaparece do total.
@@ -119,11 +119,13 @@ test("cotação por peso: sem comissão e com a etiqueta da loja oficial; as out
   assert.equal(route.sitePercent, 15);
 });
 
-test("cotação por peso: o ecrã tira a comissão da conta e do envio, sem mudar o valor habitual guardado", () => {
+test("cotação: a percentagem do site saiu de todas as cotações e o frete é um interruptor", () => {
   const view = read("components/admin/external-order-quote-view.tsx");
-  assert.match(view, /buildSummary\(withoutSiteFee\(draft, "commissionPercentage", weightBilled\)\)/);
-  assert.match(view, /commissionPercentage: weightBilled \? 0 : Number\(draft\.commissionPercentage \|\| 0\)/);
-  assert.match(view, /withoutSiteFee\(found, "sitePercent", weightBilled\)/);
+  assert.doesNotMatch(view, /Percentagem do site|Taxa do site|Margem estimada|sitePercent \|\|/);
+  assert.match(view, /withoutSiteFee\(found, "sitePercent"\)/);
+  assert.match(view, /shippingEnabled: hasFreight\(draft\)/);
+  assert.match(view, /Esta compra tem frete/);
+  assert.match(read("app/api/admin/orders/[id]/quote/route.ts"), /shippingEnabled: payload\.shippingEnabled/);
   assert.match(view, /persistQuoteDefaults\(draft\)/);
 });
 

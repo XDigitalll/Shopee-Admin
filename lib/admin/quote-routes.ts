@@ -11,7 +11,12 @@ import type { ShippingRouteOption } from "@/lib/admin/types";
 export type LineRoutes = Record<string, number | null>;
 
 /** Ajustes do admin por rota (por id da rota): cambio manual e transporte diferente do da rota. */
-export type RouteAdjustments = Record<string, { exchangeRate?: number | null; shippingFee?: number | null }>;
+export type RouteAdjustments = Record<string, { exchangeRate?: number | null; shippingFee?: number | null; freightEnabled?: boolean }>;
+
+/** A compra tem frete? Manda o interruptor; num rascunho antigo, sem ele, tem frete se já tiver valor. */
+export function hasFreight(value: { shippingFee?: number | null; freightEnabled?: boolean } | null | undefined) {
+  return value?.freightEnabled ?? Number(value?.shippingFee || 0) > 0;
+}
 
 export type RouteGroupLines = { routeId: number; lines: OrderLine[] };
 
@@ -86,12 +91,12 @@ export function previewRouteGroup(
   route: ShippingRouteOption | null,
   prices: LinePrices,
   exchangeRate: number,
-  adjustment?: { shippingFee?: number | null } | null,
+  adjustment?: { shippingFee?: number | null; freightEnabled?: boolean } | null,
 ): RouteGroupPreview {
   const rate = positive(exchangeRate);
   const productOrigin = money(group.lines.reduce(
     (total, line) => total + money(positive(prices[String(line.id)]) * Number(line.quantity || 1)), 0));
-  const shippingOrigin = money(positive(adjustment?.shippingFee) || positive(route?.shippingFee));
+  const shippingOrigin = hasFreight(adjustment) ? money(positive(adjustment?.shippingFee) || positive(route?.shippingFee)) : 0;
   const productMzn = money(productOrigin * rate);
   const shippingMzn = money(shippingOrigin * rate);
   const riskMzn = money(productMzn * positive(route?.riskPercent) / 100);
@@ -147,11 +152,15 @@ export function toRouteGroupAdjustments(groups: RouteGroupLines[], adjustments: 
   return groups.map((group) => {
     const adjustment = adjustments?.[String(group.routeId)];
     const exchangeRate = positive(adjustment?.exchangeRate);
-    const shippingFee = positive(adjustment?.shippingFee);
+    const shippingEnabled = hasFreight(adjustment);
+    const shippingFee = shippingEnabled ? positive(adjustment?.shippingFee) : 0;
     return {
       routeId: group.routeId,
       ...(exchangeRate ? { exchangeRate } : {}),
       ...(shippingFee ? { shippingFee } : {}),
+      shippingEnabled,
+      // A percentagem do site deixou de existir: sem isto o backend usaria a da rota.
+      commissionPercentage: 0,
     };
   });
 }
