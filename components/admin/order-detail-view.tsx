@@ -14,6 +14,8 @@ import { adminApiFetch } from "@/lib/admin/api-client";
 import { formatMoney, humanizeOrderStatus, humanizePaymentMethod } from "@/lib/admin/format";
 import { getAvailableOrderActions, getOrderActionHint, getPrimaryOrderAction, type AdminOrderAction } from "@/lib/admin/order-actions";
 import { canPerform } from "@/lib/admin/permissions";
+import { isWeightBilled, quoteShippingLabel } from "@/lib/admin/quote-weight";
+import { weightOrderPagePath } from "@/lib/admin/weight-billing";
 import { PAYSUITE_ENABLED } from "@/lib/admin/payment-config";
 import { buildOrderWhatsAppMessage } from "@/lib/admin/whatsapp";
 import type {
@@ -834,6 +836,7 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
   if (catalogOrder && detail.catalogSelectedVariants) {
     try { catalogVariants = JSON.parse(detail.catalogSelectedVariants) as Record<string, string>; } catch { catalogVariants = {}; }
   }
+  const weightBilled = isWeightBilled(detail);
   const canManageOrderActions = canPerform(profile, ["ORDER_MANAGER", "ADMIN", "SUPER_ADMIN"]);
   const screenshotUrls = detail.requestScreenshotUrls.length
     ? detail.requestScreenshotUrls
@@ -870,9 +873,17 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
               <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${STATUS_THEME[currentStatus] ?? "bg-[var(--color-background-tertiary)] text-[var(--color-text-secondary)]"}`}>
                 {pickupOrder && currentStatus === "DELIVERED" ? "Levantado" : humanizeOrderStatus(currentStatus)}
               </span>
+              {weightBilled ? (
+                <span className="inline-flex rounded-full bg-[#E0F2FE] px-2.5 py-1 text-xs font-semibold text-[#0C4A6E]">Cobrança por peso</span>
+              ) : null}
             </div>
           </div>
           <div className="flex flex-wrap gap-2 sm:gap-3">
+            {weightBilled ? (
+              <Link href={weightOrderPagePath(detail.id)} className="admin-button-muted">
+                Ver pacotes e peso
+              </Link>
+            ) : null}
             <button type="button" onClick={() => window.print()} className="admin-button-muted">
               Exportar PDF
             </button>
@@ -1097,7 +1108,7 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
             ) : null}
           </section>
 
-          {externalOrder ? <OrderProductsPanel orderId={orderId} /> : null}
+          {externalOrder ? <OrderProductsPanel orderId={orderId} weightBilled={weightBilled} /> : null}
 
           <section className="admin-card p-4 sm:p-6">
             <div className="mb-5">
@@ -1180,13 +1191,17 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
               <div className="space-y-2 text-sm">
                 <div className="flex items-center justify-between"><span>Subtotal dos itens</span><strong>{formatMoney(totals.subtotal)}</strong></div>
                 {externalOrder ? (
-                <div className="flex items-center justify-between"><span>Frete internacional</span><strong>{formatMoney(totals.freight)}</strong></div>
+                <div className="flex items-center justify-between"><span>{quoteShippingLabel(weightBilled, "Frete internacional")}</span><strong>{formatMoney(totals.freight)}</strong></div>
                 ) : null}
                 {externalOrder ? <>
                 {externalOrder && totals.customs > 0 ? (
                   <div className="flex items-center justify-between"><span>Reservas e taxas</span><strong>{formatMoney(totals.customs)}</strong></div>
                 ) : null}
-                <div className="flex items-center justify-between"><span>Comissão XDigital</span><strong>{formatMoney(totals.commission)}</strong></div>
+                {weightBilled ? (
+                  <p className="text-[var(--color-text-secondary)]">O peso é cobrado à parte, à chegada a Maputo. Sem comissão nesta encomenda.</p>
+                ) : (
+                  <div className="flex items-center justify-between"><span>Comissão XDigital</span><strong>{formatMoney(totals.commission)}</strong></div>
+                )}
                 </> : null}
                 {!externalOrder && totals.localDelivery > 0 ? (
                   <div className="flex items-center justify-between"><span>Entrega</span><strong>{formatMoney(totals.localDelivery)}</strong></div>

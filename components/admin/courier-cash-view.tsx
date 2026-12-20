@@ -12,8 +12,11 @@ import {
 } from "@/components/admin/feedback-state";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { adminApiFetch, getApiErrorMessage } from "@/lib/admin/api-client";
+import { WEIGHT_INTERVENTION_REASON_MIN, weightReconcileMode, type WeightReconcileMode } from "@/lib/admin/billing";
+import { getNormalizedRoles } from "@/lib/admin/roles";
 import {
   COURIER_CASH_ALERT_HOURS,
+  handoverHasWeightCash,
   HANDOVER_STATUS_LABELS,
   TRANSFER_CHANNEL_OPTIONS,
   cashReasonFromNote,
@@ -456,6 +459,8 @@ function financeOrderHref(payment: CourierCashPayment) {
 export function FinanceCourierCashView() {
   const { profile } = useAdminAuth();
   const allowed = canManageFinance(profile);
+  const roles = getNormalizedRoles(profile);
+  const actorEmail = profile?.email ?? null;
   const [holders, setHolders] = useState<CourierCashSummary[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -504,6 +509,12 @@ export function FinanceCourierCashView() {
     return <AdminStateCard title="Sem acesso" message="O dinheiro com estafetas e reservado a equipa financeira." tone="error" />;
   }
 
+  /** Transferencia so com dinheiro LEGACY: regras de sempre ("routine"). Com dinheiro de peso: regras do peso. */
+  function confirmMode(handover: CourierCashHandover): WeightReconcileMode {
+    if (!handoverHasWeightCash(handover)) return "routine";
+    return weightReconcileMode(roles, actorEmail, [handover.holderEmail, handover.submittedBy]);
+  }
+
   function openReview(handover: CourierCashHandover, action: "confirm" | "reject") {
     setRejectReason("");
     setReviewError("");
@@ -514,8 +525,13 @@ export function FinanceCourierCashView() {
     if (!review) return;
     const { handover, action } = review;
     const reason = rejectReason.trim();
+    const intervention = action === "confirm" && confirmMode(handover) === "intervention";
     if (action === "reject" && reason.length < 3) {
       setReviewError("Escreve o motivo da rejeicao (ex.: transferencia nao aparece no extracto).");
+      return;
+    }
+    if (intervention && reason.length < WEIGHT_INTERVENTION_REASON_MIN) {
+      setReviewError(`Escreve o motivo da intervencao (minimo ${WEIGHT_INTERVENTION_REASON_MIN} caracteres).`);
       return;
     }
     setPending(true);
@@ -523,7 +539,7 @@ export function FinanceCourierCashView() {
     try {
       await adminApiFetch<CourierCashHandover>(`/api/admin/finance/cod-cash/handovers/${handover.id}/${action}`, {
         method: "PATCH",
-        body: JSON.stringify(action === "reject" ? { reason } : {}),
+        body: JSON.stringify(action === "reject" || intervention ? { reason } : {}),
         headers: { "Content-Type": "application/json" },
       });
       setReview(null);
@@ -628,19 +644,29 @@ export function FinanceCourierCashView() {
                       </div>
                     </div>
 
-                    {pendingHandovers.map((handover) => (
-                      <div key={handover.id} className="space-y-2">
-                        <HandoverCard handover={handover} orderHref={financeOrderHref} />
-                        <div className="grid grid-cols-2 gap-2 sm:flex sm:justify-end">
-                          <button type="button" className="admin-button-muted min-h-11 justify-center" onClick={() => openReview(handover, "reject")}>
-                            Rejeitar
-                          </button>
-                          <button type="button" className="admin-button-danger min-h-11 justify-center" onClick={() => openReview(handover, "confirm")}>
-                            Confirmar recebimento
-                          </button>
+                    {pendingHandovers.map((handover) => {
+                      const canConfirm = confirmMode(handover) !== null;
+                      return (
+                        <div key={handover.id} className="space-y-2">
+                          <HandoverCard handover={handover} orderHref={financeOrderHref} />
+                          {!canConfirm ? (
+                            <p className="rounded-[14px] bg-[var(--color-background-secondary)] px-3 py-2 text-xs text-[var(--color-text-secondary)]">
+                              Inclui dinheiro da cobranca por peso: so outra pessoa das Financas pode confirmar esta transferencia.
+                            </p>
+                          ) : null}
+                          <div className={canConfirm ? "grid grid-cols-2 gap-2 sm:flex sm:justify-end" : "flex justify-end"}>
+                            <button type="button" className="admin-button-muted min-h-11 justify-center" onClick={() => openReview(handover, "reject")}>
+                              Rejeitar
+                            </button>
+                            {canConfirm ? (
+                              <button type="button" className="admin-button-danger min-h-11 justify-center" onClick={() => openReview(handover, "confirm")}>
+                                Confirmar recebimento
+                              </button>
+                            ) : null}
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
 
                     {holder.inHand.length > 0 ? (
                       <details className="rounded-[16px] border border-[var(--color-border)] px-3 py-2">
@@ -678,6 +704,22 @@ export function FinanceCourierCashView() {
           if (!pending) setReview(null);
         }}
       >
+        {review?.action === "confirm" && confirmMode(review.handover) === "intervention" ? (
+          <label className="mt-3 block text-sm font-semibold text-[var(--color-text-primary)]">
+            Motivo da intervencao
+            <span className="mt-1 block text-xs font-normal text-[var(--color-text-secondary)]">
+              Esta transferencia inclui dinheiro da cobranca por peso, que e tarefa das Financas. Como SUPER_ADMIN, fica
+              registado como intervencao excepcional (minimo {WEIGHT_INTERVENTION_REASON_MIN} caracteres).
+            </span>
+            <textarea
+              value={rejectReason}
+              onChange={(event) => setRejectReason(event.target.value)}
+              className="admin-input mt-1.5 min-h-[72px] w-full"
+              maxLength={1000}
+              placeholder="Ex.: Financas ausentes no fecho do mes"
+            />
+          </label>
+        ) : null}
         {review?.action === "reject" ? (
           <label className="mt-3 block text-sm font-semibold text-[var(--color-text-primary)]">
             Motivo

@@ -189,6 +189,10 @@ export type AdminRefund = {
   destination: RefundDestination | null;
   attempts: RefundAttempt[];
   relatedRefundId: number | null;
+  /** Fase 3.8: componente "peso" (só nos reembolsos WEIGHT_SETTLEMENT). Opcional: backends antigos não o enviam. */
+  weightAmount?: Money;
+  /** Fase 3.8: revisão da diferença de peso que o reembolso executa. */
+  weightSettlementReviewId?: number | null;
 };
 
 export type RefundBalance = { received: Money; reserved: Money; paid: Money; available: Money };
@@ -381,12 +385,16 @@ const REASON_LABELS: Record<string, string> = {
   PRICE_DECREASE: "Descida de preço antes da compra",
   DELIVERY_FEE_EXCEPTION: "Excepção de taxa de entrega",
   OTHER: "Outro (adicional)",
+  WEIGHT_SETTLEMENT: "Diferença de peso",
+  WEIGHT_ORDER_CANCELLED: "Peso pago numa encomenda cancelada",
   LINE_PRICE_INCREASE: "Subida de preço do fornecedor",
   GOODS: "Bens",
   DELIVERY: "Entrega",
+  WEIGHT: "Cobrança por peso",
   PAYSUITE: "PaySuite",
   MANUAL_PROOF: "Comprovativo manual",
   CASH_ON_DELIVERY: "Dinheiro na entrega",
+  COUNTER: "Balcão",
   BANK_STATEMENT: "Extracto bancário",
   MPESA: "M-Pesa",
   EMOLA: "e-Mola",
@@ -431,7 +439,47 @@ export function openAttempt(refund: Pick<AdminRefund, "attempts">) {
   return (refund.attempts ?? []).find((attempt) => attempt.status === "PROCESSING" || attempt.status === "UNCERTAIN") ?? null;
 }
 
-export function refundActions(refund: AdminRefund, actorEmail: string | null | undefined): RefundAction[] {
+/** Fase 3.12: devolução do peso pago numa encomenda cancelada (pedida na página da cobrança por peso). */
+export function isWeightCancellationRefund(refund: Pick<AdminRefund, "reasonType">) {
+  return refund.reasonType === "WEIGHT_ORDER_CANCELLED";
+}
+
+/** Reembolso de dinheiro do peso: as mesmas regras de aprovação (decisão 20), seja diferença ou cancelamento. */
+export function isWeightRefund(refund: Pick<AdminRefund, "reasonType">) {
+  return isWeightSettlementRefund(refund) || isWeightCancellationRefund(refund);
+}
+
+/** Fase 3.8: reembolso de uma diferença de peso (criado a partir da revisão na encomenda por peso). */
+export function isWeightSettlementRefund(refund: Pick<AdminRefund, "reasonType">) {
+  return refund.reasonType === "WEIGHT_SETTLEMENT";
+}
+
+/**
+ * Fase 3.8 (decisão 20) — quem aprova, rejeita ou anula um reembolso de diferença de peso: as Finanças ("routine"); o
+ * SUPER_ADMIN só como intervenção, com motivo ("intervention"); o ADMIN e os restantes não (null). Nunca auto-aprovado.
+ */
+export function weightRefundMode(roles: readonly string[]): WeightReconcileMode {
+  if (roles.includes("FINANCE_MANAGER")) return "routine";
+  if (roles.includes("SUPER_ADMIN")) return "intervention";
+  return null;
+}
+
+/**
+ * Acções de um reembolso. Com {@code roles}, um reembolso de diferença de peso segue a decisão 20 (sem ADMIN; quem pediu
+ * não aprova). Sem {@code roles}, as regras de sempre.
+ */
+export function refundActions(refund: AdminRefund, actorEmail: string | null | undefined, roles?: readonly string[]): RefundAction[] {
+  const base = baseRefundActions(refund, actorEmail);
+  if (!roles || !isWeightRefund(refund)) return base;
+  const mode = weightRefundMode(roles);
+  return base.filter((action) => {
+    if (action === "approve") return mode !== null && !sameActor(refund.requestedBy, actorEmail);
+    if (action === "reject" || action === "cancel") return mode !== null;
+    return true;
+  });
+}
+
+function baseRefundActions(refund: AdminRefund, actorEmail: string | null | undefined): RefundAction[] {
   const actions: RefundAction[] = [];
   const attempt = openAttempt(refund);
   const destinationConfirmed = refund.destination?.status === "CONFIRMED";
@@ -472,9 +520,46 @@ export function canReviewProof(proof: ChargeProof) {
   return proof.status === "SUBMITTED";
 }
 
-export function receiptActions(receipt: Receipt): Array<"reconcile" | "void"> {
-  if (receipt.status === "PENDING_RECONCILIATION") return ["reconcile", "void"];
-  if (receipt.status === "RECONCILED") return ["void"];
+/** Recibos da cobrança por peso nunca se anulam (o backend recusa com WEIGHT_RECEIPT_VOID_NOT_SUPPORTED). */
+export function isWeightReceipt(receipt: Pick<Receipt, "component">) {
+  return receipt.component === "WEIGHT";
+}
+
+/**
+ * Fase 3.0 — quem pode reconciliar dinheiro da cobrança por peso (recibo WEIGHT ou transferência do estafeta com
+ * dinheiro de peso). Só para esconder botões e pedir o motivo: o backend decide sempre (e também verifica quem enviou
+ * ou validou o pagamento, que o painel não conhece).
+ * - "routine": FINANCE_MANAGER;
+ * - "intervention": SUPER_ADMIN sem cargo das Finanças (motivo obrigatório, fica na auditoria);
+ * - null: ADMIN e restantes cargos, ou quem participou no pagamento (registou o recibo ou tem o dinheiro).
+ */
+export type WeightReconcileMode = "routine" | "intervention" | null;
+export const WEIGHT_INTERVENTION_REASON_MIN = 10;
+
+export function weightReconcileMode(
+  roles: readonly string[],
+  actorEmail: string | null | undefined,
+  involved: ReadonlyArray<string | null | undefined>,
+): WeightReconcileMode {
+  if (!actorEmail || involved.some((person) => sameActor(person, actorEmail))) return null;
+  if (roles.includes("FINANCE_MANAGER")) return "routine";
+  if (roles.includes("SUPER_ADMIN")) return "intervention";
+  return null;
+}
+
+export type ReceiptActor = { roles: readonly string[]; email: string | null | undefined };
+
+export function receiptActions(
+  receipt: Pick<Receipt, "status"> & Partial<Pick<Receipt, "component" | "createdBy">>,
+  actor?: ReceiptActor,
+): Array<"reconcile" | "void"> {
+  const weight = receipt.component === "WEIGHT";
+  const canVoid = !weight;
+  const canReconcile = !weight || !actor || weightReconcileMode(actor.roles, actor.email, [receipt.createdBy]) !== null;
+  if (receipt.status === "PENDING_RECONCILIATION") {
+    return [...(canReconcile ? ["reconcile" as const] : []), ...(canVoid ? ["void" as const] : [])];
+  }
+  if (receipt.status === "RECONCILED") return canVoid ? ["void"] : [];
   return [];
 }
 

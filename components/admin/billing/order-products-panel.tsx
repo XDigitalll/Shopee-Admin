@@ -19,6 +19,7 @@ import { AdminBanner, AdminSectionSkeleton } from "@/components/admin/feedback-s
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { adminApiFetch, getApiErrorMessage } from "@/lib/admin/api-client";
 import { reasonLabel, type OrderLine, type PriceAdjustment, type SupplementaryCharge } from "@/lib/admin/billing";
+import { quoteShippingLabel } from "@/lib/admin/quote-weight";
 import { canManageFinance, canManageOrders } from "@/lib/admin/permissions";
 
 const API = "/api/admin/billing/orders";
@@ -35,7 +36,16 @@ function percent(value: number | string | null) {
  * Produtos (linhas) de uma encomenda por link, com o preco de cada um na cotacao activa, as mudancas de
  * preco do fornecedor e as cobrancas adicionais. As regras (3%, prazos, quem pode alterar) sao do backend.
  */
-export function OrderProductsPanel({ orderId, onChanged }: { orderId: string | number; onChanged?: () => void }) {
+export function OrderProductsPanel({
+  orderId,
+  onChanged,
+  weightBilled = false,
+}: {
+  orderId: string | number;
+  onChanged?: () => void;
+  /** Fase 3.12: encomenda por peso (sem comissão; o envio é a entrega da loja oficial). */
+  weightBilled?: boolean;
+}) {
   const { profile } = useAdminAuth();
   const canEdit = canManageOrders(profile);
   const finance = canManageFinance(profile);
@@ -206,7 +216,8 @@ export function OrderProductsPanel({ orderId, onChanged }: { orderId: string | n
                       </div>
                       {line.price ? (
                         <p className="mt-2 text-xs text-[var(--color-text-secondary)]">
-                          Envio {money(line.price.shippingMzn)} · risco {money(line.price.riskMzn)} · alfândega {money(line.price.customsMzn)} · comissão {money(line.price.commissionMzn)} · urgência {money(line.price.urgentMzn)} · cotação v{line.price.pricingVersion ?? "--"}
+                          {quoteShippingLabel(weightBilled, "Envio")} {money(line.price.shippingMzn)} · risco {money(line.price.riskMzn)} · alfândega {money(line.price.customsMzn)}
+                          {weightBilled ? "" : ` · comissão ${money(line.price.commissionMzn)}`} · urgência {money(line.price.urgentMzn)} · cotação v{line.price.pricingVersion ?? "--"}
                         </p>
                       ) : null}
                       {line.removalReason ? <p className="mt-2 text-xs text-[var(--color-text-secondary)]">Removido em {dateTime(line.removedAt)}: {line.removalReason}</p> : null}

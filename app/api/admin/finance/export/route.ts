@@ -1,13 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { fetchBackend, jsonError, parseBackendJson, relayAuthFailure } from "@/app/api/admin/_utils";
+import { financePeriod, financePeriodTitle, financePeriodTotals, type FinancePeriodTotals } from "@/lib/admin/finance-period";
+import { financeTransactionLabel, financeTransactionStatus } from "@/lib/admin/finance-transactions";
+import {
+  WEIGHT_FINANCE_BACKEND,
+  weightCurrentRows,
+  weightMethodLabel,
+  weightMovementAmount,
+  weightMovementLabel,
+  weightPeriodRows,
+  type WeightFinanceReport,
+} from "@/lib/admin/weight-finance";
 
 type BackendStats = {
-  totalRevenue?: number;
   todayRevenue?: number;
-  totalOrders?: number;
-  totalCommission?: number;
-  totalDelivery?: number;
+  period?: Partial<FinancePeriodTotals> | null;
 };
 
 type BackendTransaction = {
@@ -28,11 +36,12 @@ function escapeCsv(value: string | number) {
 }
 
 export async function GET(request: NextRequest) {
-  const period = new URL(request.url).searchParams.get("period") ?? "month";
+  const period = financePeriod(new URL(request.url).searchParams.get("period"));
 
-  const [statsResponse, transactionsResponse] = await Promise.all([
+  const [statsResponse, transactionsResponse, weightResponse] = await Promise.all([
     fetchBackend(request, `/admin/finance/stats?period=${period}`),
     fetchBackend(request, `/admin/finance/transactions?period=${period}&page=0`),
+    fetchBackend(request, `${WEIGHT_FINANCE_BACKEND}?period=${period}`),
   ]);
 
   await relayAuthFailure(statsResponse);
@@ -48,13 +57,53 @@ export async function GET(request: NextRequest) {
     ? ((await parseBackendJson<BackendTransaction[]>(transactionsResponse)) ?? [])
     : [];
 
+  // O peso vai à parte. Se não se conseguir ler, o ficheiro di-lo em vez de o omitir.
+  const weight = weightResponse.ok ? await parseBackendJson<WeightFinanceReport>(weightResponse) : null;
+  const weightLines = !weight
+    ? ["", "Cobranca por peso", "Nao foi possivel obter estes valores. Exporta novamente."]
+    : !weight.visible
+      ? []
+      : [
+          "",
+          "Cobranca por peso (nao incluida na receita)",
+          "No periodo,Valor",
+          ...weightPeriodRows(weight).map((row) => `${escapeCsv(row.label)},${escapeCsv(row.amount)}`),
+          "Situacao actual,Valor",
+          ...weightCurrentRows(weight).map((row) => `${escapeCsv(row.label)},${escapeCsv(row.amount)}`),
+          "",
+          weight.movementsTotal > weight.movements.length
+            ? `Movimentos do peso (${weight.movements.length} mais recentes de ${weight.movementsTotal})`
+            : "Movimentos do peso",
+          "Pedido,Movimento,Valor,Metodo,Data",
+          ...weight.movements.map((movement) =>
+            [
+              movement.orderNumber,
+              weightMovementLabel(movement.type),
+              weightMovementAmount(movement),
+              movement.type === "RECEIVED" ? weightMethodLabel(movement.method) : "",
+              movement.date,
+            ]
+              .map(escapeCsv)
+              .join(","),
+          ),
+        ];
+
+  const totals = financePeriodTotals(stats.period);
+  if (!totals) {
+    return jsonError("Nao foi possivel obter os totais deste periodo. Tenta novamente.", 502);
+  }
+
   const summaryRows = [
-    ["Periodo", period],
-    ["Receita total", Number(stats.totalRevenue ?? 0)],
+    ["Periodo", financePeriodTitle(period)],
+    ["Receita do periodo", totals.revenue],
+    ["Taxas PaySuite", totals.providerFees],
+    ["Devolucoes de produtos", totals.refunds],
+    ["Receita liquida", totals.netRevenue],
+    ["Pedidos pagos", totals.orders],
+    ["Comissoes", totals.commission],
+    ["Entregas", totals.delivery],
+    ["Devolucoes de taxas de entrega (cobradas a parte)", totals.deliveryRefunds],
     ["Receita hoje", Number(stats.todayRevenue ?? 0)],
-    ["Pedidos pagos", Number(stats.totalOrders ?? 0)],
-    ["Comissoes", Number(stats.totalCommission ?? 0)],
-    ["Entregas", Number(stats.totalDelivery ?? 0)],
   ];
 
   const lines = [
@@ -71,15 +120,17 @@ export async function GET(request: NextRequest) {
         tx.customerName ?? "",
         Number(tx.amount ?? 0),
         tx.method ?? "",
-        tx.status ?? "",
+        financeTransactionLabel(financeTransactionStatus(tx.status)),
         tx.date ?? "",
       ]
         .map(escapeCsv)
         .join(","),
     ),
+    ...weightLines,
   ];
 
-  return new NextResponse(lines.join("\n"), {
+  // A marca inicial (BOM) faz o Excel ler os acentos.
+  return new NextResponse(`\uFEFF${lines.join("\n")}`, {
     headers: {
       "Content-Type": "text/csv; charset=utf-8",
       "Content-Disposition": `attachment; filename="relatorio-financeiro-${period}.csv"`,

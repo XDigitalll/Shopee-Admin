@@ -19,6 +19,7 @@ import {
 import { ActionError, AdminBanner, AdminSectionSkeleton, AdminStateCard } from "@/components/admin/feedback-state";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { adminApiFetch, getApiErrorMessage } from "@/lib/admin/api-client";
+import { getNormalizedRoles } from "@/lib/admin/roles";
 import {
   RECEIPT_COMPONENTS,
   RECEIPT_SOURCES,
@@ -27,10 +28,15 @@ import {
   canReviewProof,
   evidencePath,
   isOwnRequest,
+  isWeightCancellationRefund,
+  isWeightRefund,
   needsPostReview,
   openAttempt,
   reasonLabel,
   receiptActions,
+  weightReconcileMode,
+  weightRefundMode,
+  WEIGHT_INTERVENTION_REASON_MIN,
   refundActions,
   statusMeta,
   waiverActions,
@@ -103,6 +109,8 @@ function BalanceCard({ title, balance }: { title: string; balance: RefundBalance
 export function FinanceOrderView({ orderId }: { orderId: string }) {
   const { profile } = useAdminAuth();
   const actor = profile?.email ?? null;
+  const roles = getNormalizedRoles(profile);
+  const receiptActor = { roles, email: actor };
   const allowed = canManageFinance(profile);
   const [data, setData] = useState<Loaded | null>(null);
   const [fatal, setFatal] = useState("");
@@ -306,14 +314,20 @@ export function FinanceOrderView({ orderId }: { orderId: string }) {
   }
 
   function reconcileReceipt(receipt: Receipt) {
+    // Recibo da cobrança por peso reconciliado pelo SUPER_ADMIN: intervenção excepcional, com motivo (vai na nota).
+    const intervention = receipt.component === "WEIGHT"
+      && weightReconcileMode(roles, actor, [receipt.createdBy]) === "intervention";
     ask({
       title: "Reconciliar recibo",
-      message: `Esperado ${money(receipt.expectedAmount)} · declarado ${money(receipt.declaredAmount)}. Confirme o valor que entrou mesmo na conta.`,
+      message: `Esperado ${money(receipt.expectedAmount)} · declarado ${money(receipt.declaredAmount)}. Confirme o valor que entrou mesmo na conta.`
+        + (intervention ? " Reconciliar a cobrança por peso é uma tarefa das Finanças: como SUPER_ADMIN, fica registado como intervenção excepcional." : ""),
       confirmLabel: "Reconciliar",
       fields: [
         { name: "receivedAmount", label: "Valor efectivamente recebido (MZN)", kind: "number", required: true },
         { name: "reference", label: "Referência da transacção", initial: receipt.reference ?? "" },
-        { name: "note", label: "Nota interna", kind: "textarea" },
+        intervention
+          ? { name: "note", label: "Motivo da intervenção", kind: "textarea" as const, required: true, hint: `Mínimo ${WEIGHT_INTERVENTION_REASON_MIN} caracteres. Fica na auditoria.` }
+          : { name: "note", label: "Nota interna", kind: "textarea" as const },
         { name: "file", label: "Extracto", kind: "file" },
       ],
       submit: (values, files) =>
@@ -379,6 +393,25 @@ export function FinanceOrderView({ orderId }: { orderId: string }) {
   }
 
   function approveRefund(refund: AdminRefund) {
+    if (isWeightRefund(refund)) {
+      // Fase 3.8 (decisão 20): outra pessoa das Finanças aprova; sem auto-aprovação; o SUPER_ADMIN indica o motivo.
+      const intervention = weightRefundMode(roles) === "intervention";
+      ask({
+        title: `Aprovar reembolso n.º ${refund.refundNo}`,
+        message: `Devolução de ${money(refund.amount)} ${isWeightCancellationRefund(refund) ? "do peso pago numa encomenda cancelada" : "de uma diferença de peso"}, pedida por ${refund.requestedBy ?? "--"}. `
+          + "Este reembolso nunca é auto-aprovado."
+          + (intervention ? " Aprovar é uma tarefa das Finanças: como SUPER_ADMIN, fica registado como intervenção excepcional." : ""),
+        confirmLabel: "Aprovar reembolso",
+        fields: intervention
+          ? [{ name: "note", label: "Motivo da intervenção", kind: "textarea" as const, required: true, hint: `Mínimo ${WEIGHT_INTERVENTION_REASON_MIN} caracteres. Fica na auditoria.` }]
+          : [],
+        submit: (values) =>
+          billingWrite(`${API}/refunds/${refund.id}/approve`, "POST", intervention
+            ? { selfApproval: false, note: values.note }
+            : { selfApproval: false }),
+      }, "Reembolso aprovado. O cliente tem de confirmar o destino.");
+      return;
+    }
     const own = isOwnRequest(refund, actor);
     ask({
       title: `Aprovar reembolso n.º ${refund.refundNo}`,
@@ -591,8 +624,8 @@ export function FinanceOrderView({ orderId }: { orderId: string }) {
                 </div>
                 {receipt.note ? <p className="mt-2 text-sm text-[var(--color-text-secondary)]">Nota: {receipt.note}</p> : null}
                 <div className="mt-3 flex flex-wrap gap-2">
-                  {receiptActions(receipt).includes("reconcile") ? <button type="button" className={primaryButton} onClick={() => reconcileReceipt(receipt)}>Reconciliar</button> : null}
-                  {receiptActions(receipt).includes("void") ? (
+                  {receiptActions(receipt, receiptActor).includes("reconcile") ? <button type="button" className={primaryButton} onClick={() => reconcileReceipt(receipt)}>Reconciliar</button> : null}
+                  {receiptActions(receipt, receiptActor).includes("void") ? (
                     <button type="button" className={smallButton} onClick={() => reasonAction("Anular recibo", "Um recibo anulado deixa de contar como dinheiro recebido.", "Anular recibo", `${API}/receipts/${receipt.id}/void`, "Recibo anulado.", true)}>Anular</button>
                   ) : null}
                 </div>
@@ -695,7 +728,10 @@ export function FinanceOrderView({ orderId }: { orderId: string }) {
         {refunds.length === 0 ? <EmptyNote>Esta encomenda não tem reembolsos.</EmptyNote> : (
           <ul className="space-y-3">
             {refunds.map((refund) => {
-              const actions = refundActions(refund, actor);
+              const actions = refundActions(refund, actor, roles);
+              const weightRefund = isWeightRefund(refund);
+              const weightCancellation = isWeightCancellationRefund(refund);
+              const undoNote = weightRefund && !weightCancellation ? " A decisão da diferença de peso é desfeita e volta a «por decidir» na encomenda." : "";
               const attempt = openAttempt(refund);
               return (
                 <li key={refund.id} className="rounded-2xl border border-[var(--color-border)] p-4">
@@ -707,6 +743,7 @@ export function FinanceOrderView({ orderId }: { orderId: string }) {
                     <Fact label="Tipo">{reasonLabel(refund.reasonType)}</Fact>
                     <Fact label="Bens">{money(refund.goodsAmount)}</Fact>
                     <Fact label="Entrega">{money(refund.deliveryAmount)}</Fact>
+                    {weightRefund ? <Fact label="Peso">{money(refund.weightAmount ?? null)}</Fact> : null}
                     <Fact label="Evidência">
                       {refund.hasEvidence ? evidenceButton(`evidence-refund-${refund.id}`, { kind: "refund", refundId: refund.id }) : "Sem anexo"}
                     </Fact>
@@ -720,6 +757,7 @@ export function FinanceOrderView({ orderId }: { orderId: string }) {
                     <Fact label="Pago">{refund.paidAt ? `${dateTime(refund.paidAt)} · ref. ${refund.paidReference ?? "--"}` : "--"}</Fact>
                   </div>
                   {refund.requestReason ? <p className="mt-2 text-sm text-[var(--color-text-secondary)]">Motivo: {refund.requestReason}</p> : null}
+                  {weightRefund ? <p className="mt-1 text-xs text-[var(--color-text-secondary)]">{weightCancellation ? "Peso já pago numa encomenda cancelada." : `Executa a diferença de peso decidida na revisão n.º ${refund.weightSettlementReviewId ?? "--"}.`} Aprova outra pessoa das Finanças (sem auto-aprovação).</p> : null}
                   {refund.relatedRefundId ? <p className="mt-1 text-xs text-[var(--color-text-secondary)]">Adicional ao reembolso de cancelamento (id {refund.relatedRefundId}).</p> : null}
                   {refund.selfApprovalReason ? <p className="mt-1 text-xs text-[var(--color-text-secondary)]">Justificação da auto-aprovação: {refund.selfApprovalReason}</p> : null}
                   {refund.rejectReason ? <p className="mt-1 text-sm text-[var(--color-danger)]">Rejeitado por {refund.rejectedBy ?? "--"}: {refund.rejectReason}</p> : null}
@@ -749,7 +787,7 @@ export function FinanceOrderView({ orderId }: { orderId: string }) {
                   {actions.length > 0 ? (
                     <div className="mt-3 flex flex-wrap gap-2">
                       {actions.includes("approve") ? <button type="button" className={primaryButton} onClick={() => approveRefund(refund)}>Aprovar</button> : null}
-                      {actions.includes("reject") ? <button type="button" className={smallButton} onClick={() => reasonAction(`Rejeitar reembolso n.º ${refund.refundNo}`, "O valor reservado volta a ficar disponível.", "Rejeitar reembolso", `${API}/refunds/${refund.id}/reject`, "Reembolso rejeitado.", true)}>Rejeitar</button> : null}
+                      {actions.includes("reject") ? <button type="button" className={smallButton} onClick={() => reasonAction(`Rejeitar reembolso n.º ${refund.refundNo}`, `O valor reservado volta a ficar disponível.${undoNote}`, "Rejeitar reembolso", `${API}/refunds/${refund.id}/reject`, "Reembolso rejeitado.", true)}>Rejeitar</button> : null}
                       {actions.includes("reveal-destination") ? (
                         <button type="button" className={smallButton} disabled={busy === `destination-${refund.id}`} onClick={() => revealDestination(refund)}>
                           {revealed[refund.id] ? "Número visível durante 1 minuto" : "Ver número completo (consulta registada)"}
@@ -758,7 +796,7 @@ export function FinanceOrderView({ orderId }: { orderId: string }) {
                       {actions.includes("start-payout") ? <button type="button" className={primaryButton} onClick={() => startPayout(refund)}>Iniciar pagamento</button> : null}
                       {actions.includes("payout-result") ? <button type="button" className={primaryButton} onClick={() => payoutResult(refund)}>Registar resultado</button> : null}
                       {actions.includes("post-review") ? <button type="button" className={primaryButton} onClick={() => reasonAction("Revisão posterior do reembolso", "Confirme que reviu esta auto-aprovação.", "Registar revisão", `${API}/refunds/${refund.id}/post-review`, "Revisão registada.")}>Registar revisão posterior</button> : null}
-                      {actions.includes("cancel") ? <button type="button" className={smallButton} onClick={() => reasonAction(`Anular reembolso n.º ${refund.refundNo}`, "Só é possível anular um reembolso que ainda não foi enviado.", "Anular reembolso", `${API}/refunds/${refund.id}/cancel`, "Reembolso anulado.", true)}>Anular</button> : null}
+                      {actions.includes("cancel") ? <button type="button" className={smallButton} onClick={() => reasonAction(`Anular reembolso n.º ${refund.refundNo}`, `Só é possível anular um reembolso que ainda não foi enviado.${undoNote}`, "Anular reembolso", `${API}/refunds/${refund.id}/cancel`, "Reembolso anulado.", true)}>Anular</button> : null}
                     </div>
                   ) : null}
                 </li>

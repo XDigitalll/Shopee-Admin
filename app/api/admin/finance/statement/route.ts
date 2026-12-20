@@ -1,21 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { fetchBackend, jsonError, parseBackendJson, relayAuthFailure } from "@/app/api/admin/_utils";
+import { financePeriod, financePeriodLabel, financePeriodTitle, financePeriodTotals, type FinancePeriodTotals } from "@/lib/admin/finance-period";
+import {
+  WEIGHT_FINANCE_BACKEND,
+  weightCurrentRows,
+  weightPeriodRows,
+  type WeightFinanceReport,
+} from "@/lib/admin/weight-finance";
 
 type BackendStats = {
-  totalRevenue?: number;
   todayRevenue?: number;
-  totalCommission?: number;
-  totalDelivery?: number;
-  totalOrders?: number;
-};
-
-type BackendDashboard = {
-  internalSales?: number;
-  externalSales?: number;
-  totalSiteRevenue?: number;
-  totalDeliveryRevenue?: number;
-  totalEstimatedMargin?: number;
+  period?: Partial<FinancePeriodTotals> | null;
 };
 
 type BackendCostBreakdown = {
@@ -39,43 +35,54 @@ function metricRow(label: string, value: string) {
 }
 
 export async function GET(request: NextRequest) {
-  const period = new URL(request.url).searchParams.get("period") ?? "month";
+  const period = financePeriod(new URL(request.url).searchParams.get("period"));
 
-  const [statsResponse, dashboardResponse, costResponse] = await Promise.all([
+  const [statsResponse, costResponse, weightResponse] = await Promise.all([
     fetchBackend(request, `/admin/finance/stats?period=${period}`),
-    fetchBackend(request, "/admin/dashboard"),
-    fetchBackend(request, "/admin/finance/cost-breakdown"),
+    fetchBackend(request, `/admin/finance/cost-breakdown?period=${period}`),
+    fetchBackend(request, `${WEIGHT_FINANCE_BACKEND}?period=${period}`),
   ]);
 
   await relayAuthFailure(statsResponse);
 
-  if (!statsResponse.ok && !dashboardResponse.ok && !costResponse.ok) {
-    return jsonError("Nao foi possivel gerar o extracto financeiro.", statsResponse.status);
+  if (!statsResponse.ok || !costResponse.ok) {
+    return jsonError("Nao foi possivel gerar o extracto financeiro.", statsResponse.ok ? costResponse.status : statsResponse.status);
   }
 
   const stats = statsResponse.ok
     ? ((await parseBackendJson<BackendStats>(statsResponse)) ?? {})
     : {};
-  const dashboard = dashboardResponse.ok
-    ? ((await parseBackendJson<BackendDashboard>(dashboardResponse)) ?? {})
-    : {};
   const costs = costResponse.ok
     ? ((await parseBackendJson<BackendCostBreakdown>(costResponse)) ?? {})
     : {};
 
-  const totalRevenue = Number(stats.totalRevenue ?? 0);
-  const totalCommission = Number(stats.totalCommission ?? dashboard.totalSiteRevenue ?? 0);
-  const totalDelivery = Number(dashboard.totalDeliveryRevenue ?? stats.totalDelivery ?? 0);
-  const totalOrders = Number(stats.totalOrders ?? 0);
-  const internalSales = Number(dashboard.internalSales ?? 0);
-  const externalSales = Number(dashboard.externalSales ?? 0);
-  const estimatedMargin = Number(dashboard.totalEstimatedMargin ?? 0);
+  const totals = financePeriodTotals(stats.period);
+  if (!totals) {
+    return jsonError("Nao foi possivel obter os totais deste periodo. Tenta novamente.", 502);
+  }
+
+  // O peso vai à parte. Se não se conseguir ler, o ficheiro di-lo em vez de o omitir.
+  const weight = weightResponse.ok ? await parseBackendJson<WeightFinanceReport>(weightResponse) : null;
+  const weightHtml = !weight
+    ? `<h2 class="section-title">Cobrança por peso</h2><p>Não foi possível obter estes valores. Gera o extracto novamente.</p>`
+    : !weight.visible
+      ? ""
+      : `<h2 class="section-title">Cobrança por peso</h2>
+      <p>Pago à parte. Não está incluído na receita.</p>
+      <table>
+        <tbody>
+          <tr><th colspan="2">No período (${financePeriodLabel(period)})</th></tr>
+          ${weightPeriodRows(weight).map((row) => metricRow(row.label, money(row.amount))).join("\n          ")}
+          <tr><th colspan="2">Situação actual</th></tr>
+          ${weightCurrentRows(weight).map((row) => metricRow(row.label, money(row.amount))).join("\n          ")}
+        </tbody>
+      </table>`;
 
   const html = `<!DOCTYPE html>
 <html lang="pt">
   <head>
     <meta charset="utf-8" />
-    <title>Extracto financeiro ${period}</title>
+    <title>Extracto financeiro: ${financePeriodTitle(period)}</title>
     <style>
       body { font-family: Arial, sans-serif; background: #f6f8fb; color: #122033; margin: 0; padding: 32px; }
       .sheet { max-width: 920px; margin: 0 auto; background: #ffffff; border-radius: 24px; padding: 32px; box-shadow: 0 16px 40px rgba(15, 23, 42, 0.08); }
@@ -95,45 +102,51 @@ export async function GET(request: NextRequest) {
     <div class="sheet">
       <div class="eyebrow">Financas</div>
       <h1>Extracto financeiro</h1>
-      <p>Periodo consultado: <strong>${period}</strong></p>
+      <p>Periodo consultado: <strong>${financePeriodTitle(period)}</strong></p>
 
       <div class="grid">
         <div class="card">
-          <p>Receita total</p>
-          <strong>${money(totalRevenue)}</strong>
+          <p>Receita do período</p>
+          <strong>${money(totals.revenue)}</strong>
         </div>
         <div class="card">
-          <p>Comissoes totais</p>
-          <strong>${money(totalCommission)}</strong>
+          <p>Comissoes</p>
+          <strong>${money(totals.commission)}</strong>
         </div>
         <div class="card">
           <p>Delivery</p>
-          <strong>${money(totalDelivery)}</strong>
+          <strong>${money(totals.delivery)}</strong>
         </div>
         <div class="card">
           <p>Vendas internas</p>
-          <strong>${money(internalSales)}</strong>
+          <strong>${money(totals.internalSales)}</strong>
         </div>
         <div class="card">
           <p>Vendas externas</p>
-          <strong>${money(externalSales)}</strong>
+          <strong>${money(totals.externalSales)}</strong>
         </div>
       </div>
 
       <h2 class="section-title">Resumo executivo</h2>
       <table>
         <tbody>
-          ${metricRow("Pedidos pagos", String(totalOrders))}
+          ${metricRow("Pedidos pagos", String(totals.orders))}
+          ${metricRow("Receita do período", money(totals.revenue))}
+          ${metricRow("Taxas PaySuite", money(0 - totals.providerFees))}
+          ${metricRow("Devoluções de produtos", money(0 - totals.refunds))}
+          ${metricRow("Receita líquida", money(totals.netRevenue))}
+          ${metricRow("Devoluções de taxas de entrega (cobradas à parte)", money(totals.deliveryRefunds))}
           ${metricRow("Receita de hoje", money(Number(stats.todayRevenue ?? 0)))}
-          ${metricRow("Margem estimada", money(estimatedMargin))}
+          ${metricRow("Margem estimada", money(totals.estimatedMargin))}
           ${metricRow("Taxa do site", money(Number(costs.totalSiteTax ?? 0)))}
-          ${metricRow("Delivery", money(totalDelivery))}
+          ${metricRow("Delivery", money(totals.delivery))}
           ${metricRow("Comissao externa", money(Number(costs.totalExternalCommission ?? 0)))}
           ${metricRow("Seguro e risco", money(Number(costs.totalInsurance ?? 0)))}
           ${metricRow("Alfandegas", money(Number(costs.totalCustoms ?? 0)))}
           ${metricRow("Taxa das alfândegas sul-africana", money(Number(costs.totalOperationalCost ?? 0)))}
         </tbody>
       </table>
+      ${weightHtml}
     </div>
   </body>
 </html>`;

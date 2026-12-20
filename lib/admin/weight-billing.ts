@@ -3,7 +3,7 @@
 // Fonte dos tipos (backend, ramo feat/cobranca-por-peso, fase 0):
 //   WeightBillingQueryService.WeightOrderView e registos internos (PackageView, ChargeView, ...),
 //   WeightBillingQueryService.RatesView / RateView, WeightBillingAccess.AllowedOperation,
-//   WeightSettlementService.Position e FinanceEvidenceAccess.Link.
+//   WeightSettlementService.Position. Ficheiros privados: bytes (Fase 3.0), sem ligações.
 // O Jackson usa os nomes dos componentes dos registos (camelCase), datas LocalDateTime em ISO sem fuso
 // ("2026-12-16T18:52:59.724") e BigDecimal como número JSON.
 //
@@ -16,17 +16,21 @@ import type { Money } from "./billing";
 export type PackagePhysicalStatus = "RECEIVED" | "VOIDED";
 export type PackageBillingStatus = "UNBILLED" | "IN_CHARGE" | "PAID" | "PAYMENT_WAIVED";
 export type PackagePickupStatus = "AWAITING_PICKUP" | "PICKED_UP";
+/** Fase 3.7: como os pacotes saíram do armazém. */
+export type PackagePickupKind = "COUNTER" | "HOME_DELIVERY";
 export type PackagePhotoKind = "ORIGINAL" | "CORRECTION";
 export type WeightChargeStatus = "AWAITING_PAYMENT" | "PAYMENT_SUBMITTED" | "PAID" | "CANCELLED";
-export type WeightChargeItemType = "PACKAGE" | "MINIMUM_TOP_UP";
+export type WeightChargeItemType = "PACKAGE" | "MINIMUM_TOP_UP" | "SETTLEMENT";
 export type WeightChargeOrigin = "FINANCE" | "CUSTOMER_REQUEST";
 export type WeightPaymentMethod = "BANK_TRANSFER" | "COUNTER" | "COURIER";
-export type WeightPaymentStatus = "SUBMITTED" | "CONFIRMED" | "REJECTED";
+export type WeightPaymentStatus = "SUBMITTED" | "CONFIRMED" | "REJECTED" | "VOIDED";
+export type WeightReceiptStatus = "PENDING_RECONCILIATION" | "RECONCILED" | "VOIDED";
+export type CourierShortfallStatus = "OPEN" | "RESOLVED";
 export type WaiverStatus = "PENDING" | "AUTHORIZED" | "REJECTED";
 export type ChargeRequestKind = "CREATE_CHARGE" | "CANCEL_CHARGE";
 export type ChargeRequestChannel = "CUSTOMER" | "COUNTER";
 export type ChargeRequestStatus = "EXECUTED" | "REJECTED" | "PENDING_FINANCE";
-export type SettlementReviewStatus = "PENDING" | "DECIDED" | "SUPERSEDED";
+export type SettlementReviewStatus = "PENDING" | "DECIDED" | "SUPERSEDED" | "UNDONE";
 export type SettlementDecision = "REFUND" | "EXTRA_CHARGE" | "ABSORB";
 export type WeightCorrectionStatus = "PENDING_APPROVAL" | "APPROVED" | "REJECTED";
 
@@ -37,6 +41,9 @@ export type WeightOperation =
   | "SET_MINIMUM"
   | "REVIEW_WEIGHT_CORRECTION"
   | "DECIDE_SETTLEMENT"
+  | "EXECUTE_SETTLEMENT"
+  | "APPROVE_WEIGHT_REFUND"
+  | "REQUEST_CANCELLATION_REFUND"
   | "REVIEW_TRANSFER"
   | "RECORD_COUNTER_PAYMENT"
   | "MANAGE_CHARGES"
@@ -49,7 +56,10 @@ export type WeightOperation =
   | "HAND_OVER_PACKAGES"
   | "REQUEST_PAYMENT_WAIVER"
   | "REGISTER_CHARGE_REQUEST"
-  | "RECORD_COURIER_PAYMENT";
+  | "RECORD_COURIER_PAYMENT"
+  | "VOID_WEIGHT_PAYMENT"
+  | "RESOLVE_COURIER_SHORTFALL"
+  | "REGENERATE_PICKUP_CODE";
 
 /** OrderStatus do backend (conjunto grande, partilhado com as encomendas): mantido como texto. */
 export type OrderStatusCode = string;
@@ -68,6 +78,8 @@ export type WeightPackageView = {
   trackingCode: string | null;
   carrier: string | null;
   receivedAt: string | null;
+  /** Funcionário que recebeu e pesou (fase 2): só ADMIN, ORDER_MANAGER, FINANCE_MANAGER e SUPER_ADMIN o recebem. */
+  receivedBy: string | null;
   correctionPending: boolean | null;
   weightKg: Money;
   ratePerKg: Money;
@@ -119,7 +131,36 @@ export type WeightPaymentView = {
   reviewNote: string | null;
   /** null = não pode abrir comprovativos; false = não há ficheiro. */
   proofFileAvailable: boolean | null;
+  /** Fase 3.4 (só para quem revê pagamentos): anulação e estado do recibo. */
+  voidedBy?: string | null;
+  voidedAt?: string | null;
+  voidReason?: string | null;
+  /** Recibo activo do pagamento confirmado: só se anula enquanto está por reconciliar. */
+  receiptStatus?: WeightReceiptStatus | null;
+  /** O dinheiro está numa transferência do estafeta por confirmar (não se anula). */
+  inCourierHandover?: boolean | null;
 };
+
+/** Falta do estafeta (decisão 9): o cliente pagou o valor certo; nunca é dívida dele. */
+export type WeightShortfallView = {
+  id: number;
+  orderId: number;
+  orderCode: string | null;
+  receiptId: number;
+  courier: string;
+  expectedAmountMzn: Money;
+  receivedAmountMzn: Money;
+  shortfallMzn: Money;
+  status: CourierShortfallStatus;
+  createdBy: string;
+  createdAt: string | null;
+  resolvedBy: string | null;
+  resolvedAt: string | null;
+  resolutionNote: string | null;
+};
+
+/** Cobrança por pagar que o estafeta pode receber na porta (só para quem vê o valor a receber na entrega). */
+export type WeightDueChargeView = { chargeId: number; chargeNo: number; totalAmountMzn: Money };
 
 export type WeightPickupView = {
   id: number;
@@ -130,6 +171,14 @@ export type WeightPickupView = {
   exceptional: boolean | null;
   exceptionAuthorizedBy: string | null;
   exceptionReason: string | null;
+  /** Fase 3.7: balcão ou domicílio (ausente em respostas antigas). */
+  kind?: PackagePickupKind | null;
+  /** Fase 3.7: estafeta que entregou ao domicílio. */
+  courierName?: string | null;
+  /** Fase 3.7: falso quando quem levantou no balcão não era o cliente (só para quem vê o histórico). */
+  recipientIsCustomer?: boolean | null;
+  /** Fase 3.7: só os 3 últimos caracteres do documento (o número completo nunca sai do backend). */
+  documentMasked?: string | null;
 };
 
 export type WeightDeliveryView = {
@@ -195,6 +244,27 @@ export type WeightReviewView = {
   decidedAt: string | null;
   decisionNote: string | null;
   supersededAt: string | null;
+  /** Fase 3.8: decisão desfeita (reembolso rejeitado/anulado ou cobrança adicional cancelada). */
+  undoneAt?: string | null;
+  undoneBy?: string | null;
+  undoneReason?: string | null;
+  /** Fase 3.8: reembolso ou cobrança adicional criados a partir da decisão (incluindo os anulados). */
+  executions?: WeightExecutionView[];
+};
+
+export type WeightExecutionKind = "REFUND" | "EXTRA_CHARGE";
+
+export type WeightExecutionView = {
+  kind: WeightExecutionKind;
+  id: number;
+  number: number | null;
+  /** Estado do reembolso (REQUESTED, APPROVED, PROCESSING, PAID, REJECTED, CANCELLED) ou da cobrança. */
+  status: string;
+  amountMzn: Money;
+  /** Ainda conta (não rejeitado, anulado nem cancelado). */
+  active: boolean;
+  createdBy: string | null;
+  createdAt: string | null;
 };
 
 export type WeightCorrectionView = {
@@ -210,7 +280,7 @@ export type WeightCorrectionView = {
   differenceMzn: Money;
   reason: string | null;
   newPhotoAttached: boolean;
-  /** Fotografia exacta desta correcção (abre por /photos/{id}/url); null se não houve fotografia nova. */
+  /** Fotografia exacta desta correcção (abre por /photos/{id}/file); null se não houve fotografia nova. */
   photoId: number | null;
   requestedBy: string | null;
   requestedAt: string | null;
@@ -223,6 +293,7 @@ export type WeightFinanceView = {
   position: WeightSettlementPosition;
   reviews: WeightReviewView[];
   corrections: WeightCorrectionView[];
+  courierShortfalls?: WeightShortfallView[];
 };
 
 export type WeightAllowedOperation = { operation: WeightOperation; label: string; exceptional: boolean };
@@ -232,6 +303,8 @@ export type WeightOrderView = {
   orderCode: string | null;
   packageCount: number | null;
   packagesAwaitingPickup: number | null;
+  /** Data (do servidor) em que a recepção foi encerrada; null = recepção aberta (ou cargo sem acesso à contagem). */
+  allPackagesReceivedAt: string | null;
   totalWeightKg: Money;
   packages: WeightPackageView[] | null;
   minimum: WeightMinimumView | null;
@@ -246,6 +319,24 @@ export type WeightOrderView = {
   requests: WeightRequestView[] | null;
   finance: WeightFinanceView | null;
   allowedOperations: WeightAllowedOperation[];
+  /** Fase 3.4: cobranças por pagar a receber na entrega (null = cargo sem acesso ao valor a receber). */
+  chargesDueOnDelivery?: WeightDueChargeView[] | null;
+  /** Fase 3.12: a encomenda foi cancelada (já não aceita cobranças, dispensas nem pagamentos). */
+  orderCancelled?: boolean;
+  /** Devolução do peso em curso ou paga numa encomenda cancelada: nenhum pacote é entregue. */
+  pickupBlockedByRefund?: boolean;
+  /** Fase 3.12: peso já pago numa encomenda cancelada (só quem vê a parte interna das Finanças). */
+  cancellationRefund?: WeightCancellationRefundView | null;
+};
+
+export type WeightCancellationRefundView = {
+  /** Peso pago e reconciliado. */
+  receivedMzn: Money;
+  /** O que ainda se pode devolver (descontadas as devoluções pedidas ou pagas). */
+  availableMzn: Money;
+  /** Recibos de peso ainda por reconciliar: não contam até lá. */
+  pendingReceipts: number;
+  refunds: WeightExecutionView[];
 };
 
 // ───────────────────────────── tarifas e ligações ─────────────────────────────
@@ -269,9 +360,6 @@ export type WeightRatesView = {
   canDefine: boolean;
   defineIsExceptional: boolean;
 };
-
-/** FinanceEvidenceAccess.Link: ligação assinada temporária. */
-export type WeightEvidenceLink = { url: string; expiresInSeconds: number };
 
 // ───────────────────────────── caminhos no BFF ─────────────────────────────
 
@@ -297,21 +385,93 @@ export function weightRatesPath() {
 }
 
 /**
- * Ligações a ficheiros privados. O parâmetro "_" muda a cada pedido para nunca reutilizar uma ligação guardada na
- * cache curta do adminApiFetch (o BFF não o encaminha ao backend).
+ * Ficheiros privados (Fase 3.0): o BFF devolve os BYTES do ficheiro (nunca uma ligação). Cada abertura é um pedido
+ * novo, autorizado e registado no backend (adminFetchFile não usa cache).
  */
 export function weightFilePath(
   target: { kind: "scale"; packageId: string | number } | { kind: "photo"; photoId: string | number } | { kind: "proof"; paymentId: string | number },
-  now = Date.now()
 ) {
   const base =
     target.kind === "scale"
-      ? `packages/${idOrThrow(target.packageId)}/scale-photo-url`
+      ? `packages/${idOrThrow(target.packageId)}/scale-photo`
       : target.kind === "photo"
-        ? `photos/${idOrThrow(target.photoId)}/url`
-        : `payments/${idOrThrow(target.paymentId)}/proof-url`;
-  return `${WEIGHT_API}/${base}?_=${now}`;
+        ? `photos/${idOrThrow(target.photoId)}/file`
+        : `payments/${idOrThrow(target.paymentId)}/proof`;
+  return `${WEIGHT_API}/${base}`;
 }
+
+/** Fase 2: POST multipart que regista o próximo pacote recebido e pesado. */
+export function weightReceivePackagePath(orderId: string | number) {
+  return `${WEIGHT_API}/orders/${idOrThrow(orderId)}/packages`;
+}
+
+/** Resposta do backend ao registar um pacote (AdminWeightBillingController.PackageReceived). */
+export type WeightPackageReceived = { packageId: number; packageNo: number };
+
+// Fases 3.1 e 3.2: escritas (POST, Idempotency-Key estável via billingWrite).
+
+/** Nova tarifa por kg (JSON {ratePerKg, effectiveFrom?, note?}). Mesmo caminho da consulta, método POST. */
+export function weightDefineRatePath() {
+  return `${WEIGHT_API}/rates`;
+}
+
+export function weightMinimumPath(orderId: string | number) {
+  return `${WEIGHT_API}/orders/${idOrThrow(orderId)}/minimum`;
+}
+
+/** Correcção do peso (multipart: weightKg, reason, photo). */
+export function weightCorrectionPath(packageId: string | number) {
+  return `${WEIGHT_API}/packages/${idOrThrow(packageId)}/corrections`;
+}
+
+export function weightVoidPackagePath(packageId: string | number) {
+  return `${WEIGHT_API}/packages/${idOrThrow(packageId)}/void`;
+}
+
+export function weightReceptionPath(orderId: string | number, action: "complete" | "reopen") {
+  return `${WEIGHT_API}/orders/${idOrThrow(orderId)}/reception/${action}`;
+}
+
+// Fase 3.3: cobranças (Finanças) e pedidos do cliente registados ao balcão.
+
+/** Criar cobrança (Finanças) — JSON {packageIds}. */
+export function weightChargesPath(orderId: string | number) {
+  return `${WEIGHT_API}/orders/${idOrThrow(orderId)}/charges`;
+}
+
+/** Cancelar cobrança (Finanças) — JSON {reason}. */
+export function weightCancelChargePath(chargeId: string | number) {
+  return `${WEIGHT_API}/charges/${idOrThrow(chargeId)}/cancel`;
+}
+
+/** Decidir um pedido de cancelamento (Finanças) — JSON {approve, note}. */
+export function weightRequestDecisionPath(requestId: string | number) {
+  return `${WEIGHT_API}/charge-requests/${idOrThrow(requestId)}/decision`;
+}
+
+/** Pedido de cobrança do cliente registado ao balcão — JSON {packageIds}. */
+export function weightChargeRequestPath(orderId: string | number) {
+  return `${WEIGHT_API}/orders/${idOrThrow(orderId)}/charge-requests`;
+}
+
+/** Pedido de cancelamento do cliente registado ao balcão — JSON {reason}. */
+export function weightCancelRequestPath(chargeId: string | number) {
+  return `${WEIGHT_API}/charges/${idOrThrow(chargeId)}/cancel-requests`;
+}
+
+export type WeightChargeResult = { chargeId: number; chargeNo: number; status: WeightChargeStatus; totalAmountMzn: Money };
+/** Um pedido recusado pelo sistema é uma resposta normal: status REJECTED com o motivo em outcomeNote. */
+export type WeightRequestResult = {
+  requestId: number;
+  kind: ChargeRequestKind;
+  status: ChargeRequestStatus;
+  outcomeNote: string | null;
+  charge: WeightChargeResult | null;
+};
+
+/** Respostas do backend (AdminWeightBillingController). */
+export type WeightRateDefined = { rateId: number; ratePerKg: Money; effectiveFrom: string | null };
+export type WeightCorrectionResult = { packageId: number; applied: boolean; correctionId: number | null };
 
 /** Caminho da página de detalhe (painel). */
 export function weightOrderPagePath(orderId: string | number) {
@@ -351,6 +511,7 @@ const STATUS: Record<string, Record<string, Meta>> = {
   item: {
     PACKAGE: { label: "Pacote", tone: "neutral" },
     MINIMUM_TOP_UP: { label: "Acerto da taxa mínima", tone: "neutral" },
+    SETTLEMENT: { label: "Diferença de peso", tone: "neutral" },
   },
   origin: {
     FINANCE: { label: "Finanças", tone: "neutral" },
@@ -365,6 +526,16 @@ const STATUS: Record<string, Record<string, Meta>> = {
     SUBMITTED: { label: "Em análise", tone: "info" },
     CONFIRMED: { label: "Confirmado", tone: "success" },
     REJECTED: { label: "Rejeitado", tone: "danger" },
+    VOIDED: { label: "Anulado", tone: "neutral" },
+  },
+  receipt: {
+    PENDING_RECONCILIATION: { label: "Por reconciliar", tone: "warning" },
+    RECONCILED: { label: "Reconciliado", tone: "success" },
+    VOIDED: { label: "Anulado", tone: "neutral" },
+  },
+  shortfall: {
+    OPEN: { label: "Por resolver", tone: "warning" },
+    RESOLVED: { label: "Resolvida", tone: "success" },
   },
   waiver: {
     PENDING: { label: "Pendente", tone: "warning" },
@@ -388,6 +559,19 @@ const STATUS: Record<string, Record<string, Meta>> = {
     PENDING: { label: "Por decidir", tone: "warning" },
     DECIDED: { label: "Decidida", tone: "success" },
     SUPERSEDED: { label: "Substituída", tone: "neutral" },
+    UNDONE: { label: "Decisão desfeita", tone: "neutral" },
+  },
+  executionKind: {
+    REFUND: { label: "Reembolso", tone: "neutral" },
+    EXTRA_CHARGE: { label: "Cobrança adicional", tone: "neutral" },
+  },
+  refund: {
+    REQUESTED: { label: "Por aprovar", tone: "warning" },
+    APPROVED: { label: "Aprovado", tone: "info" },
+    PROCESSING: { label: "Em pagamento", tone: "info" },
+    PAID: { label: "Pago", tone: "success" },
+    REJECTED: { label: "Rejeitado", tone: "danger" },
+    CANCELLED: { label: "Anulado", tone: "neutral" },
   },
   decision: {
     REFUND: { label: "Devolver ao cliente", tone: "neutral" },
@@ -415,6 +599,9 @@ const OPERATION_LABELS: Record<WeightOperation, string> = {
   SET_MINIMUM: "Definir a taxa mínima da encomenda",
   REVIEW_WEIGHT_CORRECTION: "Aprovar ou rejeitar correcções de peso",
   DECIDE_SETTLEMENT: "Decidir diferenças sobre valores já pagos",
+  EXECUTE_SETTLEMENT: "Criar o reembolso ou a cobrança adicional de uma diferença",
+  APPROVE_WEIGHT_REFUND: "Aprovar, rejeitar ou anular reembolsos de diferenças de peso",
+  REQUEST_CANCELLATION_REFUND: "Pedir a devolução do peso pago numa encomenda cancelada",
   REVIEW_TRANSFER: "Confirmar ou rejeitar transferências",
   RECORD_COUNTER_PAYMENT: "Registar pagamentos ao balcão",
   MANAGE_CHARGES: "Criar ou cancelar cobranças",
@@ -428,6 +615,9 @@ const OPERATION_LABELS: Record<WeightOperation, string> = {
   REQUEST_PAYMENT_WAIVER: "Pedir a dispensa de pagamento de pacotes",
   REGISTER_CHARGE_REQUEST: "Registar ao balcão pedidos do cliente",
   RECORD_COURIER_PAYMENT: "Registar dinheiro recebido pelo estafeta",
+  VOID_WEIGHT_PAYMENT: "Anular pagamentos confirmados por engano",
+  RESOLVE_COURIER_SHORTFALL: "Resolver faltas de dinheiro do estafeta",
+  REGENERATE_PICKUP_CODE: "Gerar um código de levantamento novo (a pedido do cliente)",
 };
 
 /** Etiqueta da operação; uma operação nova do backend usa o texto que o backend enviou. */
@@ -471,4 +661,827 @@ export function rateTiming(rate: WeightRateView, current: WeightRateView | null,
 export function parseOrderIdInput(raw: string) {
   const value = raw.trim().replace(/^#/, "");
   return ID.test(value) && Number(value) > 0 ? value : null;
+}
+
+// ───────────────────────────── recepção de pacotes (fase 2) ─────────────────────────────
+// As mesmas regras do backend (WeightMath.exactWeight, OrderPackageService.validatePhoto): o painel avisa antes de
+// enviar, mas quem decide é sempre o backend.
+
+export const SCALE_PHOTO_MAX_BYTES = 10 * 1024 * 1024;
+export const SCALE_PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
+export const SCALE_PHOTO_ACCEPT = "image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp";
+export const PACKAGE_TEXT_MAX = 120;
+
+export const WEIGHT_INPUT_ERROR = "Indique o peso em kg (maior que zero), no máximo com 3 casas decimais.";
+
+/**
+ * Peso escrito pelo funcionário ("1,25", "0.5", "12") → texto com ponto para o backend, sem arredondar.
+ * Devolve null se não for um peso válido: > 0, no máximo 3 casas decimais e 9 dígitos inteiros.
+ */
+export function parseWeightKgInput(raw: string) {
+  const text = String(raw ?? "").trim().replace(",", ".");
+  const match = /^(\d{1,9})(?:\.(\d{1,3}))?$/.exec(text);
+  if (!match) return null;
+  const integer = match[1].replace(/^0+(?=\d)/, "");
+  const decimals = match[2] ?? "";
+  if (/^0+$/.test(integer) && /^0*$/.test(decimals)) return null;
+  return decimals ? `${integer}.${decimals}` : integer;
+}
+
+/** Mensagem de erro para a fotografia da balança, ou null se puder ser enviada. */
+export function scalePhotoError(file: { type: string; size: number } | null | undefined) {
+  if (!file) return "Anexe a fotografia da balança.";
+  if (!(SCALE_PHOTO_TYPES as readonly string[]).includes(file.type)) return "A fotografia da balança tem de ser JPG, PNG ou WebP.";
+  if (file.size <= 0) return "A fotografia da balança está vazia.";
+  if (file.size > SCALE_PHOTO_MAX_BYTES) return "A fotografia da balança excede 10 MB.";
+  return null;
+}
+
+/** Texto curto opcional (rastreio, transportadora): sem espaços nas pontas; erro se passar do limite. */
+export function optionalPackageText(raw: string | null | undefined, label: string) {
+  const value = String(raw ?? "").trim();
+  if (value.length > PACKAGE_TEXT_MAX) return { value, error: `${label} tem no máximo ${PACKAGE_TEXT_MAX} caracteres.` };
+  return { value, error: null };
+}
+
+/** Mensagem a mostrar quando o registo falha: a do backend, excepto quando o mesmo pedido ainda está a decorrer. */
+export function receivePackageErrorMessage(failure: unknown) {
+  return weightWriteErrorMessage(failure, "Não foi possível registar o pacote.");
+}
+
+/** Mensagem de uma escrita que falhou: a do backend, excepto quando o mesmo pedido ainda está a decorrer. */
+export function weightWriteErrorMessage(failure: unknown, fallback: string) {
+  const code = failure && typeof failure === "object" && "code" in failure ? (failure as { code?: unknown }).code : undefined;
+  if (code === "IDEMPOTENCY_IN_PROGRESS") {
+    return "Este pedido ainda está a ser processado. Aguarde uns segundos e actualize a página antes de tentar de novo.";
+  }
+  const message = failure instanceof Error ? failure.message.trim() : "";
+  return message || fallback;
+}
+
+// ───────────────────────────── fases 3.1 e 3.2: tarifa, mínimo e operação dos pacotes ─────────────────────────────
+// As mesmas regras do backend (decisões de 2026-12-17); o painel avisa antes de enviar, quem decide é o backend.
+
+/** Motivo mínimo (correcção, anulação, reabertura) e motivo da intervenção excepcional do SUPER_ADMIN. */
+export const WEIGHT_REASON_MIN = 10;
+
+export const MONEY_INPUT_ERROR = "Indique um valor em MZN maior que zero, no máximo com 2 casas decimais.";
+
+/**
+ * Valor em MZN escrito no painel ("1 250,50", "850", "850.5") → texto com ponto para o backend, sem arredondar.
+ * Devolve null se não for válido: > 0, no máximo 2 casas decimais e 12 dígitos inteiros.
+ */
+export function parseMoneyInput(raw: string) {
+  const text = String(raw ?? "").trim().replace(/[\s ]/g, "").replace(",", ".");
+  const match = /^(\d{1,12})(?:\.(\d{1,2}))?$/.exec(text);
+  if (!match) return null;
+  const integer = match[1].replace(/^0+(?=\d)/, "");
+  const decimals = match[2] ?? "";
+  if (/^0+$/.test(integer) && /^0*$/.test(decimals)) return null;
+  return decimals ? `${integer}.${decimals}` : integer;
+}
+
+/**
+ * Data e hora do campo do navegador ("2026-12-18T08:00", hora local) → ISO-8601 com fuso, para o backend converter
+ * para o seu. Vazio → null (= agora). Inválida → undefined.
+ */
+export function localDateTimeToIso(raw: string | null | undefined): string | null | undefined {
+  const value = String(raw ?? "").trim();
+  if (!value) return null;
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(value)) return undefined;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
+
+/** Texto obrigatório com mínimo de caracteres (motivos); devolve o texto limpo ou a mensagem de erro. */
+export function requiredReason(raw: string | null | undefined, message: string, min = WEIGHT_REASON_MIN) {
+  const value = String(raw ?? "").trim();
+  return value.length >= min ? { value, error: null } : { value, error: message };
+}
+
+/** A operação vem na lista do backend para este utilizador (null = não pode). */
+export function allowedOperation(view: Pick<WeightOrderView, "allowedOperations">, operation: WeightOperation) {
+  return (view.allowedOperations ?? []).find((item) => item.operation === operation) ?? null;
+}
+
+/** Pacotes activos (não anulados). */
+export function activePackages(view: Pick<WeightOrderView, "packages">) {
+  return (view.packages ?? []).filter((pkg) => pkg.physicalStatus !== "VOIDED");
+}
+
+/**
+ * Botões por pacote. Só aparecem quando o cargo pode e o estado o permite (o backend volta a verificar tudo):
+ * - corrigir: pacote activo, fora de uma cobrança aberta e sem correcção à espera das Finanças;
+ * - anular: pacote activo, por cobrar e por levantar.
+ */
+export function packageActions(view: Pick<WeightOrderView, "allowedOperations">, pkg: WeightPackageView) {
+  const active = pkg.physicalStatus !== "VOIDED";
+  return {
+    correct: Boolean(allowedOperation(view, "CORRECT_WEIGHT")) && active && pkg.billingStatus !== "IN_CHARGE" && !pkg.correctionPending,
+    void:
+      Boolean(allowedOperation(view, "VOID_PACKAGE")) &&
+      active &&
+      pkg.billingStatus === "UNBILLED" &&
+      pkg.pickupStatus === "AWAITING_PICKUP",
+  };
+}
+
+/** Declarar todos recebidos (recepção aberta e há pacotes activos) e reabrir (recepção encerrada). */
+export function receptionActions(view: Pick<WeightOrderView, "allowedOperations" | "allPackagesReceivedAt" | "packages">) {
+  const open = view.allPackagesReceivedAt === null;
+  return {
+    complete: open && Boolean(allowedOperation(view, "DECLARE_ALL_RECEIVED")) && activePackages(view).length > 0,
+    reopen: !open && Boolean(allowedOperation(view, "REOPEN_RECEPTION")),
+  };
+}
+
+// ───────────────────────────── fase 3.3: cobranças e pedidos ao balcão ─────────────────────────────
+// Regras do backend (WeightChargeService / WeightChargeRequestService); o painel só mostra o que faz sentido.
+
+/** Motivo de cancelamento (backend: mínimo 5) e nota da decisão das Finanças (backend: mínimo 10). */
+export const CANCEL_REASON_MIN = 5;
+export const DECISION_NOTE_MIN = 10;
+
+/** Pacotes com pedido de dispensa à espera das Finanças (não se cobram). */
+function packagesInPendingWaiver(view: Pick<WeightOrderView, "waivers">) {
+  const numbers = new Set<number>();
+  for (const waiver of view.waivers ?? []) {
+    if (waiver.status !== "PENDING") continue;
+    for (const no of waiver.packageNos) if (no !== null) numbers.add(no);
+  }
+  return numbers;
+}
+
+/** Pacotes que podem entrar numa cobrança agora: activos, por cobrar, por levantar e sem dispensa pendente. */
+export function chargeablePackages(view: Pick<WeightOrderView, "packages" | "waivers">) {
+  const waiting = packagesInPendingWaiver(view);
+  return activePackages(view).filter(
+    (pkg) => pkg.billingStatus === "UNBILLED" && pkg.pickupStatus === "AWAITING_PICKUP" && !waiting.has(pkg.packageNo),
+  );
+}
+
+/** Acerto da taxa mínima ainda por cobrar (só quem vê os valores o sabe; os outros recebem 0). */
+export function topUpDue(view: Pick<WeightOrderView, "minimum">) {
+  const value = Number(view.minimum?.topUpDueMzn ?? 0);
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/** Ids escolhidos nos campos "pkg_<id>" do diálogo, por ordem crescente. */
+export function selectedPackageIds(values: Record<string, string>) {
+  return Object.entries(values)
+    .filter(([name, value]) => /^pkg_\d{1,18}$/.test(name) && value === "true")
+    .map(([name]) => Number(name.slice(4)))
+    .sort((a, b) => a - b);
+}
+
+/** Cobranças por pedido aberto de cancelamento à espera das Finanças. */
+function pendingCancelRequests(view: Pick<WeightOrderView, "requests">) {
+  return new Set(
+    (view.requests ?? [])
+      .filter((request) => request.kind === "CANCEL_CHARGE" && request.status === "PENDING_FINANCE" && request.targetChargeId !== null)
+      .map((request) => request.targetChargeId as number),
+  );
+}
+
+/**
+ * Botões da secção «Cobranças»:
+ * - criar (Finanças) e registar pedido ao balcão: há pacotes que se podem cobrar ou acerto do mínimo em falta;
+ * - por cobrança: cancelar (Finanças, só por pagar e sem pedido de cancelamento pendente) e pedir o cancelamento ao
+ *   balcão (por pagar ou com comprovativo em análise; o sistema decide se é automático ou vai às Finanças).
+ */
+export function chargeActions(
+  view: Pick<WeightOrderView, "allowedOperations" | "packages" | "waivers" | "minimum" | "requests" | "orderCancelled">,
+) {
+  const something = !view.orderCancelled && (chargeablePackages(view).length > 0 || topUpDue(view) > 0);
+  const manage = allowedOperation(view, "MANAGE_CHARGES");
+  const counter = allowedOperation(view, "REGISTER_CHARGE_REQUEST");
+  const pending = pendingCancelRequests(view);
+  return {
+    create: Boolean(manage) && something,
+    createExceptional: Boolean(manage?.exceptional),
+    request: Boolean(counter) && something,
+    cancel: (charge: Pick<WeightChargeView, "id" | "status">) =>
+      Boolean(manage) && charge.status === "AWAITING_PAYMENT" && !pending.has(charge.id),
+    requestCancel: (charge: Pick<WeightChargeView, "id" | "status">) =>
+      Boolean(counter) && (charge.status === "AWAITING_PAYMENT" || charge.status === "PAYMENT_SUBMITTED") && !pending.has(charge.id),
+  };
+}
+
+/** Aprovar ou recusar um pedido de cancelamento: Finanças (ou SUPER_ADMIN) e pedido à espera delas. */
+export function canDecideRequest(view: Pick<WeightOrderView, "allowedOperations">, request: Pick<WeightRequestView, "kind" | "status">) {
+  return Boolean(allowedOperation(view, "MANAGE_CHARGES")) && request.kind === "CANCEL_CHARGE" && request.status === "PENDING_FINANCE";
+}
+
+/** Mensagem para o resultado de um pedido registado ao balcão (o sistema pode recusar: não é um erro). */
+export function requestOutcomeMessage(result: Pick<WeightRequestResult, "kind" | "status" | "outcomeNote" | "charge">) {
+  const create = result.kind === "CREATE_CHARGE";
+  if (result.status === "REJECTED") {
+    return `Pedido recusado pelo sistema: ${result.outcomeNote ?? "sem motivo indicado"}`;
+  }
+  if (result.status === "PENDING_FINANCE") {
+    return "Pedido de cancelamento registado: fica à espera da decisão das Finanças.";
+  }
+  if (create) {
+    return result.charge ? `Pedido registado: cobrança ${result.charge.chargeNo} criada pelo sistema.` : "Pedido registado.";
+  }
+  return "Pedido registado: cobrança cancelada automaticamente.";
+}
+
+// ───────────────────────────── fase 3.4: pagamentos, dinheiro do estafeta e faltas ─────────────────────────────
+// Regras do backend (WeightChargePaymentService / WeightCourierShortfallService); o painel só mostra o que faz sentido
+// e o backend volta a verificar tudo (cargo, separação de funções, estado, valor exacto).
+
+/** Motivo da rejeição (backend: mínimo 5); anulação, dinheiro do estafeta e resolução de faltas (mínimo 10). */
+export const REJECT_NOTE_MIN = 5;
+export const VOID_REASON_MIN = 10;
+export const COURIER_NOTE_MIN = 10;
+export const SHORTFALL_NOTE_MIN = 10;
+
+/** Cargos que vêem o dinheiro da equipa (TEAM_CASH no backend): só para decidir se a lista aparece. */
+export const WEIGHT_TEAM_CASH_ROLES = ["FINANCE_MANAGER", "DELIVERY_MANAGER", "ADMIN", "SUPER_ADMIN"] as const;
+
+/** Encomendas em entrega (o dinheiro do estafeta só se regista aqui; o backend confirma). */
+const IN_DELIVERY = new Set(["OUT_FOR_DELIVERY", "AWAITING_DELIVERY_PAYMENT"]);
+
+/** Confirmar transferência (Finanças) — JSON {receivedAmountMzn, note}. */
+export function weightConfirmPaymentPath(paymentId: string | number) {
+  return `${WEIGHT_API}/payments/${idOrThrow(paymentId)}/confirm`;
+}
+
+/** Rejeitar transferência (Finanças) — JSON {note}. */
+export function weightRejectPaymentPath(paymentId: string | number) {
+  return `${WEIGHT_API}/payments/${idOrThrow(paymentId)}/reject`;
+}
+
+/** Anular pagamento confirmado por engano (Finanças) — JSON {reason}. */
+export function weightVoidPaymentPath(paymentId: string | number) {
+  return `${WEIGHT_API}/payments/${idOrThrow(paymentId)}/void`;
+}
+
+/** Pagamento ao balcão (Finanças) — JSON {amountMzn, reference, note}. */
+export function weightCounterPaymentPath(chargeId: string | number) {
+  return `${WEIGHT_API}/charges/${idOrThrow(chargeId)}/counter-payments`;
+}
+
+/** Dinheiro recebido pelo estafeta (excepção, com motivo) — JSON {amountMzn, note}. */
+export function weightCourierPaymentPath(chargeId: string | number) {
+  return `${WEIGHT_API}/charges/${idOrThrow(chargeId)}/courier-payments`;
+}
+
+/** Lista das faltas do estafeta: por resolver (omissão) ou todas. */
+export function weightShortfallsPath(scope: "OPEN" | "ALL" = "OPEN") {
+  return `${WEIGHT_API}/courier-shortfalls${scope === "ALL" ? "/all" : ""}`;
+}
+
+/** Resolver uma falta do estafeta (Finanças) — JSON {note}. */
+export function weightResolveShortfallPath(shortfallId: string | number) {
+  return `${WEIGHT_API}/courier-shortfalls/${idOrThrow(shortfallId)}/resolve`;
+}
+
+export type WeightPaymentResult = {
+  paymentId: number;
+  chargeId: number;
+  method: WeightPaymentMethod;
+  status: WeightPaymentStatus;
+};
+
+export type WeightShortfallResult = { shortfallId: number; status: CourierShortfallStatus };
+
+/**
+ * Botões de um pagamento:
+ * - confirmar/rejeitar: transferência em análise e o cargo revê transferências;
+ * - anular: confirmado, recibo ainda por reconciliar e fora de uma transferência do estafeta (decisão 10).
+ */
+export function paymentActions(
+  view: Pick<WeightOrderView, "allowedOperations">,
+  payment: Pick<WeightPaymentView, "method" | "status" | "receiptStatus" | "inCourierHandover">,
+) {
+  const review = Boolean(allowedOperation(view, "REVIEW_TRANSFER"));
+  const pendingTransfer = payment.method === "BANK_TRANSFER" && payment.status === "SUBMITTED";
+  return {
+    confirm: review && pendingTransfer,
+    reject: review && pendingTransfer,
+    void:
+      Boolean(allowedOperation(view, "VOID_WEIGHT_PAYMENT")) &&
+      payment.status === "CONFIRMED" &&
+      payment.receiptStatus === "PENDING_RECONCILIATION" &&
+      payment.inCourierHandover !== true,
+  };
+}
+
+/** Pagamento ao balcão: Finanças e cobrança por pagar. */
+export function canRecordCounterPayment(
+  view: Pick<WeightOrderView, "allowedOperations" | "orderCancelled">,
+  charge: Pick<WeightChargeView, "status">,
+) {
+  return !view.orderCancelled && Boolean(allowedOperation(view, "RECORD_COUNTER_PAYMENT")) && charge.status === "AWAITING_PAYMENT";
+}
+
+/** Cobranças a receber na porta: só com a encomenda em entrega (quando o estado é visível) e o cargo pode. */
+export function courierDueCharges(view: Pick<WeightOrderView, "allowedOperations" | "chargesDueOnDelivery" | "delivery">) {
+  if (!allowedOperation(view, "RECORD_COURIER_PAYMENT")) return [];
+  const status = view.delivery?.orderStatus ?? null;
+  if (status !== null && !IN_DELIVERY.has(status)) return [];
+  return view.chargesDueOnDelivery ?? [];
+}
+
+/** Valor recebido tem de ser exactamente o da cobrança (decisão 11). Devolve a mensagem de erro ou null. */
+export function exactAmountError(raw: string, expected: Money) {
+  const parsed = parseMoneyInput(raw);
+  if (parsed === null) return MONEY_INPUT_ERROR;
+  const want = toNumber(expected);
+  if (want === null || Math.round(Number(parsed) * 100) !== Math.round(want * 100)) {
+    // Mesmo formato do resto do painel (formatMoney): 850,00 MZN.
+    const label =
+      want === null
+        ? "o valor da cobrança"
+        : new Intl.NumberFormat("pt-PT", { style: "currency", currency: "MZN", maximumFractionDigits: 2 }).format(want);
+    return `O valor tem de ser exactamente ${label}. Um valor diferente não é aceite.`;
+  }
+  return null;
+}
+
+/** Resolver uma falta: Finanças e falta por resolver. */
+export function canResolveShortfall(
+  view: Pick<WeightOrderView, "allowedOperations"> | null,
+  shortfall: Pick<WeightShortfallView, "status">,
+  roleAllows = false,
+) {
+  const allowed = view ? Boolean(allowedOperation(view, "RESOLVE_COURIER_SHORTFALL")) : roleAllows;
+  return allowed && shortfall.status === "OPEN";
+}
+
+// ───────────────────────────── fase 3.6: dispensas de pagamento e motivo do SUPER_ADMIN ─────────────────────────────
+// Regras do backend (WeightPaymentWaiverService): a operação pede (justificação ≥ 20), as Finanças decidem sempre com
+// nota (≥ 10, decisão 13), quem pede nunca decide. Decisão 12: o SUPER_ADMIN indica sempre o motivo (≥ 10) quando faz
+// uma operação das Finanças. O painel só ajuda a preencher; o backend volta a verificar tudo.
+
+export const WAIVER_JUSTIFICATION_MIN = 20;
+export const WAIVER_NOTE_MIN = 10;
+
+/** Cargos que vêem as dispensas (WAIVER_STATUS no backend): decide se a fila aparece na visão geral. */
+export const WEIGHT_WAIVER_READERS = ["ORDER_MANAGER", "FINANCE_MANAGER", "ADMIN", "SUPER_ADMIN"] as const;
+
+/** Mínimo de uma nota/motivo: numa intervenção do SUPER_ADMIN nunca menos de WEIGHT_REASON_MIN (decisão 12). */
+export function interventionMin(exceptional: boolean, base = 0) {
+  return exceptional ? Math.max(base, WEIGHT_REASON_MIN) : base;
+}
+
+/** Pedir dispensa (operação) — JSON {packageIds, justification}. */
+export function weightRequestWaiverPath(orderId: string | number) {
+  return `${WEIGHT_API}/orders/${idOrThrow(orderId)}/waivers`;
+}
+
+/** Autorizar dispensa (Finanças) — JSON {note}. */
+export function weightAuthorizeWaiverPath(waiverId: string | number) {
+  return `${WEIGHT_API}/waivers/${idOrThrow(waiverId)}/authorize`;
+}
+
+/** Rejeitar dispensa (Finanças) — JSON {note}. */
+export function weightRejectWaiverPath(waiverId: string | number) {
+  return `${WEIGHT_API}/waivers/${idOrThrow(waiverId)}/reject`;
+}
+
+/** Fila das dispensas à espera de decisão (todas as encomendas). */
+export const weightPendingWaiversPath = `${WEIGHT_API}/waivers/pending`;
+
+export type WeightWaiverResult = { waiverId: number; status: WaiverStatus; packageCount: number; totalAmountMzn: Money };
+
+export type WeightPendingWaiverView = {
+  id: number;
+  orderId: number;
+  orderCode: string | null;
+  packageNos: Array<number | null>;
+  packageCount: number;
+  totalAmountMzn: Money;
+  justification: string | null;
+  requestedBy: string | null;
+  requestedAt: string | null;
+};
+
+/** Pacotes que se podem dispensar: os mesmos que se podem cobrar (por cobrar, por levantar, sem dispensa pendente). */
+export function waivablePackages(view: Pick<WeightOrderView, "packages" | "waivers">) {
+  return chargeablePackages(view);
+}
+
+/**
+ * Botões das dispensas:
+ * - pedir: a operação (ou o SUPER_ADMIN) e há pacotes que se podem dispensar;
+ * - decidir: Finanças (ou SUPER_ADMIN, excepcional), pedido pendente e não foi a mesma pessoa a pedir.
+ */
+export function waiverActions(
+  view: Pick<WeightOrderView, "allowedOperations" | "packages" | "waivers" | "orderCancelled">,
+  me: string | null,
+) {
+  const decide = allowedOperation(view, "AUTHORIZE_PAYMENT_WAIVER");
+  const mine = (me ?? "").trim().toLowerCase();
+  return {
+    request: !view.orderCancelled && Boolean(allowedOperation(view, "REQUEST_PAYMENT_WAIVER")) && waivablePackages(view).length > 0,
+    decideExceptional: Boolean(decide?.exceptional),
+    decide: (waiver: Pick<WeightWaiverView, "status" | "requestedBy">) =>
+      Boolean(decide) && waiver.status === "PENDING" && (mine === "" || (waiver.requestedBy ?? "").trim().toLowerCase() !== mine),
+  };
+}
+
+// ───────────────────────────── fase 3.5: correcções depois do pagamento e diferenças ─────────────────────────────
+// Regras do backend (OrderPackageService.approveCorrection/rejectCorrection, WeightSettlementService.decide): as Finanças
+// aprovam ou rejeitam a correcção de um pacote já pago (quem pediu nunca); a diferença líquida da encomenda é decidida
+// pelas Finanças — reembolso, cobrança adicional ou absorção — e quem a causou nunca decide. Quem aprovou a correcção
+// pode decidir a diferença (decisão 16); a absorção não tem limite (decisão 17). O reembolso e a cobrança adicional
+// executam-se depois, por botão à parte (fase 3.8). O painel só ajuda a preencher; o backend volta a verificar tudo.
+
+/** Rejeitar uma correcção: motivo de 5 ou mais (10 para o SUPER_ADMIN). */
+export const CORRECTION_REJECT_MIN = 5;
+/** Justificação da decisão de uma diferença. */
+export const SETTLEMENT_NOTE_MIN = 10;
+
+/** Quem vê a parte interna das Finanças (INTERNAL_FINANCE no backend): decide se as filas aparecem na visão geral. */
+export const WEIGHT_FINANCE_QUEUE_READERS = ["FINANCE_MANAGER", "ADMIN", "SUPER_ADMIN"] as const;
+
+/** Aprovar a correcção de peso de um pacote já pago (Finanças) — JSON {note?}. */
+export function weightApproveCorrectionPath(correctionId: string | number) {
+  return `${WEIGHT_API}/corrections/${idOrThrow(correctionId)}/approve`;
+}
+
+/** Rejeitar a correcção (Finanças) — JSON {note}. */
+export function weightRejectCorrectionPath(correctionId: string | number) {
+  return `${WEIGHT_API}/corrections/${idOrThrow(correctionId)}/reject`;
+}
+
+/** Decidir uma diferença (Finanças) — JSON {decision, note}. */
+export function weightSettlementDecisionPath(reviewId: string | number) {
+  return `${WEIGHT_API}/settlement-reviews/${idOrThrow(reviewId)}/decision`;
+}
+
+/** Filas das Finanças (todas as encomendas). */
+export const weightPendingCorrectionsPath = `${WEIGHT_API}/corrections/pending`;
+export const weightPendingReviewsPath = `${WEIGHT_API}/settlement-reviews/pending`;
+
+export type WeightCorrectionReviewResult = { correctionId: number; packageId: number; status: WeightCorrectionStatus };
+export type WeightSettlementResult = {
+  reviewId: number;
+  status: SettlementReviewStatus;
+  decision: SettlementDecision | null;
+  differenceMzn: Money;
+};
+
+export type WeightPendingCorrectionView = {
+  id: number;
+  orderId: number;
+  orderCode: string | null;
+  packageNo: number | null;
+  oldWeightKg: Money;
+  newWeightKg: Money;
+  differenceMzn: Money;
+  reason: string | null;
+  requestedBy: string | null;
+  requestedAt: string | null;
+};
+
+export type WeightPendingReviewView = {
+  id: number;
+  orderId: number;
+  orderCode: string | null;
+  differenceMzn: Money;
+  triggerReason: string | null;
+  triggeredBy: string | null;
+  createdAt: string | null;
+};
+
+/** Texto das escolhas da diferença, como aparecem na janela e na auditoria. */
+export const SETTLEMENT_CHOICE_LABELS: Record<SettlementDecision, string> = {
+  EXTRA_CHARGE: "Cobrar a diferença ao cliente",
+  REFUND: "Devolver a diferença ao cliente",
+  ABSORB: "A ShopeeMz assume a diferença",
+};
+
+/**
+ * Escolhas válidas para uma diferença (o backend recusa as outras): o cliente pagou a menos (positivo) → cobrar ou
+ * absorver; pagou a mais (negativo) → devolver ou absorver.
+ */
+export function settlementChoices(differenceMzn: Money, orderCancelled = false): SettlementDecision[] {
+  const direction = signedDifference(differenceMzn);
+  // Fase 3.12: numa encomenda cancelada já não se cobra mais nada ao cliente.
+  if (direction === "positive") return orderCancelled ? ["ABSORB"] : ["EXTRA_CHARGE", "ABSORB"];
+  if (direction === "negative") return ["REFUND", "ABSORB"];
+  return ["ABSORB"];
+}
+
+function samePerson(a: string | null | undefined, me: string | null) {
+  const mine = (me ?? "").trim().toLowerCase();
+  return mine !== "" && (a ?? "").trim().toLowerCase() === mine;
+}
+
+/**
+ * Botões da parte interna das Finanças:
+ * - tratar correcção: Finanças (ou SUPER_ADMIN, excepcional), correcção pendente e não foi a mesma pessoa a pedir;
+ * - decidir diferença: Finanças (ou SUPER_ADMIN, excepcional), revisão pendente e não foi a mesma pessoa a causar.
+ */
+export function financeReviewActions(view: Pick<WeightOrderView, "allowedOperations">, me: string | null) {
+  const correction = allowedOperation(view, "REVIEW_WEIGHT_CORRECTION");
+  const settlement = allowedOperation(view, "DECIDE_SETTLEMENT");
+  return {
+    correctionExceptional: Boolean(correction?.exceptional),
+    settlementExceptional: Boolean(settlement?.exceptional),
+    reviewCorrection: (item: Pick<WeightCorrectionView, "status" | "requestedBy">) =>
+      Boolean(correction) && item.status === "PENDING_APPROVAL" && !samePerson(item.requestedBy, me),
+    decideReview: (item: Pick<WeightReviewView, "status" | "triggeredBy">) =>
+      Boolean(settlement) && item.status === "PENDING" && !samePerson(item.triggeredBy, me),
+  };
+}
+
+// ───────────────────────────── fase 3.8: executar as diferenças decididas ─────────────────────────────
+// Regras do backend (WeightSettlementExecutionService, decisões 19–22): botão à parte, uma só execução por decisão.
+// Reembolso: só do que entrou e foi reconciliado; aprova OUTRA pessoa das Finanças (sem auto-aprovação, sem ADMIN; o
+// SUPER_ADMIN com motivo) na ficha financeira. Cobrança adicional: cobrança por peso normal com a diferença; enquanto
+// não estiver paga, os pacotes no armazém não são levantados nem entregues. Reembolso rejeitado/anulado ou cobrança
+// adicional cancelada desfaz a decisão e a diferença volta a «por decidir».
+
+/** Criar o reembolso de uma diferença decidida como reembolso — JSON {note?}. */
+export function weightSettlementRefundPath(reviewId: string | number) {
+  return `${WEIGHT_API}/settlement-reviews/${idOrThrow(reviewId)}/refund`;
+}
+
+/** Criar a cobrança adicional de uma diferença decidida como cobrança adicional — JSON {note?}. */
+export function weightSettlementExtraChargePath(reviewId: string | number) {
+  return `${WEIGHT_API}/settlement-reviews/${idOrThrow(reviewId)}/extra-charge`;
+}
+
+export type WeightExecutionResult = {
+  reviewId: number;
+  kind: WeightExecutionKind;
+  id: number;
+  number: number | null;
+  status: string;
+  amountMzn: Money;
+};
+
+/** Execução que ainda conta (no máximo uma, garantido pelo backend). */
+export function activeExecution(review: Pick<WeightReviewView, "executions">): WeightExecutionView | null {
+  return (review.executions ?? []).find((execution) => execution.active) ?? null;
+}
+
+/** Tipo de execução que a decisão pede (null para a absorção ou sem decisão). */
+export function executionKindFor(decision: SettlementDecision | null): WeightExecutionKind | null {
+  if (decision === "REFUND") return "REFUND";
+  if (decision === "EXTRA_CHARGE") return "EXTRA_CHARGE";
+  return null;
+}
+
+/** Decidida como reembolso ou cobrança adicional e ainda sem execução activa: aparece «por executar». */
+export function awaitingExecution(review: Pick<WeightReviewView, "status" | "decision" | "executions">) {
+  return review.status === "DECIDED" && executionKindFor(review.decision) !== null && activeExecution(review) === null;
+}
+
+/** Estado de uma execução, com a etiqueta do grupo certo (reembolso ou cobrança). */
+export function executionStatus(execution: Pick<WeightExecutionView, "kind" | "status">): Meta {
+  return weightStatus(execution.kind === "EXTRA_CHARGE" ? "charge" : "refund", execution.status);
+}
+
+/** Botão «Criar reembolso» / «Criar cobrança adicional»: Finanças (ou SUPER_ADMIN, excepcional), uma só vez. */
+export function settlementExecutionActions(view: Pick<WeightOrderView, "allowedOperations" | "orderCancelled">) {
+  const execute = allowedOperation(view, "EXECUTE_SETTLEMENT");
+  return {
+    exceptional: Boolean(execute?.exceptional),
+    execute: (review: Pick<WeightReviewView, "status" | "decision" | "executions">) =>
+      Boolean(execute) && awaitingExecution(review) && !(view.orderCancelled && review.decision === "EXTRA_CHARGE"),
+  };
+}
+
+// ───────────────────────────── fase 3.7: levantamento no balcão e código novo ─────────────────────────────
+// Regras do backend (PackagePickupService): no balcão, sempre nome + código; se quem levanta não é o cliente, também o
+// nº do documento (BI ou outro: 5 a 30 letras e algarismos; espaços, pontos e traços são limpos). Só saem pacotes
+// pagos ou dispensados, e nenhum com uma cobrança adicional por pagar. O código novo (Apoio ao Cliente, com motivo)
+// anula o antigo; quem o gera não o vê. A entrega ao domicílio é marcada pela confirmação do estafeta (não aqui).
+
+export const PICKUP_KIND_LABELS: Record<PackagePickupKind, string> = {
+  COUNTER: "Balcão",
+  HOME_DELIVERY: "Domicílio",
+};
+
+/** Nome de quem levanta: pelo menos 3 caracteres. */
+export const PICKUP_NAME_MIN = 3;
+/** Motivo do código novo (Apoio ao Cliente). */
+export const REGENERATE_REASON_MIN = 10;
+
+/** Levantamento no balcão (operação) — JSON {packageIds, recipientName, pickupCode, notCustomer, document}. */
+export function weightPickupPath(orderId: string | number) {
+  return `${WEIGHT_API}/orders/${idOrThrow(orderId)}/pickups`;
+}
+
+/** Código de levantamento novo (Apoio ao Cliente) — JSON {reason}. */
+export function weightRegeneratePickupCodePath(orderId: string | number) {
+  return `${WEIGHT_API}/orders/${idOrThrow(orderId)}/pickup-code/regenerate`;
+}
+
+export type WeightPickupResult = { pickupId: number; kind: PackagePickupKind; packageCount: number; exceptional: boolean };
+export type WeightPickupCodeRegenerated = { orderId: number; regenerated: boolean };
+
+/** Pacotes que podem sair no balcão: o backend marca-os como prontos (activos, por levantar, pagos ou dispensados). */
+export function pickablePackages(view: Pick<WeightOrderView, "packages">) {
+  return (view.packages ?? []).filter((pkg) => pkg.readyForPickup === true && pkg.pickupStatus === "AWAITING_PICKUP");
+}
+
+/** Nº do documento como o backend o guarda: sem espaços, pontos, traços nem barras; maiúsculas. */
+export function normalizePickupDocument(value: string | null | undefined) {
+  return String(value ?? "").replace(/[\s./-]/g, "").toUpperCase();
+}
+
+/** Erro do nº do documento (ou null): 5 a 30 letras e algarismos depois de limpo. */
+export function pickupDocumentError(value: string | null | undefined) {
+  return /^[A-Z0-9]{5,30}$/.test(normalizePickupDocument(value))
+    ? null
+    : "Indique o número do documento (BI ou outro) de quem levanta: 5 a 30 letras e algarismos.";
+}
+
+/** Código como o cliente o mostra: 8 caracteres, sem espaços, maiúsculas (o backend confere). */
+export function normalizePickupCode(value: string | null | undefined) {
+  return String(value ?? "").replace(/\s/g, "").toUpperCase();
+}
+
+/**
+ * Pedido do levantamento no balcão a partir dos campos do diálogo ("pkg_<id>", "recipient", "code", "notCustomer",
+ * "document"): valida como o backend e devolve o corpo JSON, ou o erro a mostrar no próprio diálogo.
+ */
+export function pickupRequest(values: Record<string, string>):
+  | { error: string }
+  | { body: { packageIds: number[]; recipientName: string; pickupCode: string; notCustomer: boolean; document: string | null } } {
+  const packageIds = selectedPackageIds(values);
+  if (packageIds.length === 0) return { error: "Escolha pelo menos um pacote." };
+  const recipientName = String(values.recipient ?? "").trim();
+  if (recipientName.length < PICKUP_NAME_MIN) {
+    return { error: `Indique o nome de quem levanta (mínimo ${PICKUP_NAME_MIN} caracteres).` };
+  }
+  const code = normalizePickupCode(values.code);
+  if (!code) return { error: "Indique o código de levantamento." };
+  const notCustomer = values.notCustomer === "true";
+  if (notCustomer) {
+    const documentError = pickupDocumentError(values.document);
+    if (documentError) return { error: documentError };
+  }
+  return {
+    body: { packageIds, recipientName, pickupCode: code, notCustomer, document: notCustomer ? normalizePickupDocument(values.document) : null },
+  };
+}
+
+/** Texto do tipo de levantamento para a lista (o backend antigo não envia o tipo: balcão). */
+export function pickupKindLabel(pickup: Pick<WeightPickupView, "kind" | "courierName">) {
+  if (pickup.kind === "HOME_DELIVERY") {
+    return pickup.courierName ? `Domicílio · estafeta ${pickup.courierName}` : "Domicílio";
+  }
+  return "Balcão";
+}
+
+/**
+ * Botões dos levantamentos:
+ * - entregar no balcão: quem tem HAND_OVER_PACKAGES e há pacotes prontos;
+ * - código novo: quem tem REGENERATE_PICKUP_CODE (Apoio ao Cliente) e a encomenda já tem pacotes.
+ */
+export function pickupActions(view: Pick<WeightOrderView, "allowedOperations" | "packages" | "pickupBlockedByRefund">) {
+  return {
+    handOver: !view.pickupBlockedByRefund && Boolean(allowedOperation(view, "HAND_OVER_PACKAGES")) && pickablePackages(view).length > 0,
+    regenerate: Boolean(allowedOperation(view, "REGENERATE_PICKUP_CODE")) && (view.packages ?? []).length > 0,
+  };
+}
+
+// ───────────────────────────── fase 3.10: mensagens ao cliente e lembretes ─────────────────────────────
+// Interruptor próprio (começa desligado) e dias dos lembretes depois de criada a cobrança (decisão E: 3 e 7 por
+// omissão). Só o SUPER_ADMIN lê e altera, sempre com motivo (≥ 10); o backend valida tudo outra vez e guarda o histórico.
+
+export const WEIGHT_NOTIFICATIONS_API = "/api/super-admin/weight-billing/notifications";
+
+export type WeightNotificationSettingsView = { enabled: boolean; reminderDays: number[] };
+
+/** Regras do backend: 1 a 5 dias, cada um de 1 a 90, por ordem crescente e sem repetições. */
+export const WEIGHT_REMINDER_DAYS_MAX = 5;
+export const WEIGHT_REMINDER_DAY_LIMIT = 90;
+
+/** Texto dos dias para o campo («3, 7»). */
+export function formatReminderDays(days: readonly number[] | null | undefined) {
+  return (days ?? []).join(", ");
+}
+
+/**
+ * Lê «3, 7» (vírgulas, espaços ou ponto e vírgula). Devolve os dias ou a mensagem de erro; não reordena nem remove
+ * repetidos, para não guardar algo diferente do que a pessoa escreveu.
+ */
+export function parseReminderDays(input: string): { days: number[] } | { error: string } {
+  const parts = input.split(/[\s,;]+/).filter(Boolean);
+  if (parts.length === 0) return { error: "Indique pelo menos um dia (ex.: 3, 7)." };
+  if (parts.length > WEIGHT_REMINDER_DAYS_MAX) return { error: `No máximo ${WEIGHT_REMINDER_DAYS_MAX} lembretes.` };
+  const days: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return { error: "Use só números inteiros de dias, separados por vírgulas." };
+    const day = Number(part);
+    if (day < 1 || day > WEIGHT_REMINDER_DAY_LIMIT) return { error: `Cada dia tem de estar entre 1 e ${WEIGHT_REMINDER_DAY_LIMIT}.` };
+    if (days.length > 0 && day <= days[days.length - 1]) return { error: "Escreva os dias por ordem crescente e sem repetir." };
+    days.push(day);
+  }
+  return { days };
+}
+
+/** Frase curta dos lembretes («3 e 7 dias»). */
+export function describeReminderDays(days: readonly number[]) {
+  if (days.length === 0) return "sem lembretes";
+  if (days.length === 1) return `${days[0]} dia${days[0] === 1 ? "" : "s"}`;
+  return `${days.slice(0, -1).join(", ")} e ${days[days.length - 1]} dias`;
+}
+
+// ───────────────────────────── fase 3.12: interruptor e encomendas canceladas ─────────────────────────────
+
+/** Interruptor da cobrança por peso para encomendas externas novas (decisão D): só SUPER_ADMIN, com motivo. */
+export const WEIGHT_SWITCH_API = "/api/super-admin/weight-billing/switch";
+
+export type WeightSwitchView = {
+  enabled: boolean;
+  currentRatePerKg: Money;
+  lastChange: { changedBy: string | null; changedAt: string | null; reason: string | null } | null;
+};
+
+/** Só se liga com uma tarifa em vigor (o backend recusa com WEIGHT_RATE_MISSING). */
+export function canSwitchOn(view: Pick<WeightSwitchView, "currentRatePerKg">) {
+  const rate = toNumber(view.currentRatePerKg);
+  return rate !== null && rate > 0;
+}
+
+/** Pedir a devolução do peso pago numa encomenda cancelada (decisão C) — JSON {amountMzn, reason}. */
+export function weightCancellationRefundPath(orderId: string | number) {
+  return `${WEIGHT_API}/orders/${idOrThrow(orderId)}/cancellation-refunds`;
+}
+
+export type WeightCancellationRefundResult = { refundId: number; refundNo: number; status: string; amountMzn: Money };
+
+/** Motivo da devolução (fica na auditoria e no reembolso). */
+export const CANCELLATION_REFUND_REASON_MIN = 10;
+
+/**
+ * Devolução do peso numa encomenda cancelada: Finanças (ou SUPER_ADMIN, excepcional), há dinheiro reconciliado por
+ * devolver e nenhuma devolução em curso (o backend só aceita uma de cada vez).
+ */
+export function cancellationRefundActions(view: Pick<WeightOrderView, "allowedOperations" | "orderCancelled" | "cancellationRefund">) {
+  const operation = allowedOperation(view, "REQUEST_CANCELLATION_REFUND");
+  const refund = view.cancellationRefund;
+  const available = toNumber(refund?.availableMzn ?? null) ?? 0;
+  const inProgress = (refund?.refunds ?? []).some((item) => item.active && item.status !== "PAID");
+  return {
+    exceptional: Boolean(operation?.exceptional),
+    inProgress,
+    request: Boolean(operation) && Boolean(view.orderCancelled) && available > 0 && !inProgress,
+  };
+}
+
+/** Valor escrito a devolver: válido e até ao disponível (parcial ou total). Comparação em cêntimos. */
+export function parseRefundAmount(raw: string, available: Money): { amount: string } | { error: string } {
+  const amount = parseMoneyInput(raw);
+  if (!amount) return { error: MONEY_INPUT_ERROR };
+  const max = toNumber(available) ?? 0;
+  if (Math.round(Number(amount) * 100) > Math.round(max * 100)) return { error: "O valor é maior do que o que ainda se pode devolver." };
+  return { amount };
+}
+
+// ───────────────────────────── fase 3.11: filas da equipa (só leitura) ─────────────────────────────
+
+/** Quem vê o estado das cobranças (CHARGE_STATUS no backend): decide se a lista das cobranças paradas aparece. */
+export const WEIGHT_OVERDUE_READERS = ["FINANCE_MANAGER", "ORDER_MANAGER", "CUSTOMER_SUPPORT", "ADMIN", "SUPER_ADMIN"] as const;
+
+/** Cobranças por pagar há mais de 7 dias (todas as encomendas não canceladas). */
+export const weightOverdueChargesPath = `${WEIGHT_API}/charges/overdue`;
+/** Comprovativos de transferência por validar (todas as encomendas). */
+export const weightPendingPaymentsPath = `${WEIGHT_API}/payments/pending`;
+
+/** Máximo de linhas que o backend devolve em cada fila (as mais antigas primeiro). */
+export const WEIGHT_QUEUE_LIMIT = 200;
+
+export type WeightOverdueChargeView = {
+  id: number;
+  orderId: number;
+  orderCode: string | null;
+  chargeNo: number | null;
+  /** null para quem não vê valores (ORDER_MANAGER). */
+  totalAmountMzn: Money | null;
+  createdAt: string | null;
+  waitingDays: number;
+  remindersSent: number | null;
+};
+
+export type WeightPendingPaymentView = {
+  id: number;
+  orderId: number;
+  orderCode: string | null;
+  chargeNo: number | null;
+  expectedAmountMzn: Money;
+  declaredAmountMzn: Money;
+  submittedAt: string | null;
+  waitingDays: number;
+};
+
+/** Tempo de espera em dias completos. */
+export function waitingLabel(days: number) {
+  if (days <= 0) return "há menos de 1 dia";
+  return days === 1 ? "há 1 dia" : `há ${days} dias`;
+}
+
+export function remindersLabel(count: number | null | undefined) {
+  if (!count) return "sem lembretes enviados";
+  return count === 1 ? "1 lembrete enviado" : `${count} lembretes enviados`;
 }
