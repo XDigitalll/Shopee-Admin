@@ -24,6 +24,8 @@ function normalizePayload(payload: QuoteSubmissionPayload) {
     baseAmount: Number(payload.baseAmount || 0),
     routeId: payload.routeId ?? null,
     shippingFee: Number(payload.shippingFee || 0),
+    // Sem frete tem de ir explícito: com 0, o backend usa o valor da rota.
+    ...(typeof payload.shippingEnabled === "boolean" ? { shippingEnabled: payload.shippingEnabled } : {}),
     currency: payload.currency || "ZAR",
     commissionPercentage: Number(payload.commissionPercentage || 0),
     returnRiskPercentage: Number(payload.returnRiskPercentage || 0),
@@ -53,6 +55,8 @@ function normalizePayload(payload: QuoteSubmissionPayload) {
       routeId: Number(group.routeId),
       ...(group.exchangeRate ? { exchangeRate: Number(group.exchangeRate) } : {}),
       ...(group.shippingFee ? { shippingFee: Number(group.shippingFee) } : {}),
+      ...(typeof group.shippingEnabled === "boolean" ? { shippingEnabled: group.shippingEnabled } : {}),
+      ...(group.commissionPercentage != null ? { commissionPercentage: Number(group.commissionPercentage) } : {}),
     }));
   }
 

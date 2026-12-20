@@ -13,7 +13,7 @@ export function quoteShippingLabel(weightBilled: boolean, usual: string) {
   return weightBilled ? WEIGHT_SHIPPING_LABEL : usual;
 }
 
-/** A mesma cotação ou rota sem a comissão do site, nas encomendas por peso. */
-export function withoutSiteFee<T extends object>(value: T, field: keyof T, weightBilled: boolean): T {
-  return weightBilled ? { ...value, [field]: 0 } : value;
+/** A mesma rota sem a percentagem do site, que deixou de existir em todas as cotações novas (2026-12-20). */
+export function withoutSiteFee<T extends object>(value: T, field: keyof T): T {
+  return { ...value, [field]: 0 };
 }
