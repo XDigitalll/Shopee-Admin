@@ -56,6 +56,13 @@ export type CatalogImage = {
   displayOrder: number;
   primaryImage: boolean;
   altText?: string | null;
+  /** Fase B: variante de 160 px (só fotografias novas). */
+  smallUrl?: string | null;
+  /** Fase B: ficheiro original enviado, para inspecção (só fotografias novas e só no painel). */
+  sourceUrl?: string | null;
+  /** Fase B: dimensões do original (só fotografias novas). */
+  width?: number | null;
+  height?: number | null;
 };
 
 export type CatalogProduct = {

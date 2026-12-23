@@ -275,7 +275,7 @@ export function CatalogPhotoManager({
             <button type="button" className={iconButton} disabled={locked} title="Tornar capa" aria-label={`Tornar a fotografia ${position + 1} a capa`} onClick={() => reorder(sortIndex, 0, "Nova capa definida.")}><StarIcon /></button>
           ) : null}
           {tile.image ? (
-            <a href={tile.image.originalUrl} target="_blank" rel="noreferrer" className={`${iconButton} max-sm:hidden`} title="Ver em tamanho real" aria-label={`Ver a fotografia ${position + 1} em tamanho real`}><EyeIcon /></a>
+            <a href={tile.image.sourceUrl || tile.image.originalUrl} target="_blank" rel="noreferrer" className={`${iconButton} max-sm:hidden`} title="Ver em tamanho real" aria-label={`Ver a fotografia ${position + 1} em tamanho real`}><EyeIcon /></a>
           ) : null}
         </div>
 

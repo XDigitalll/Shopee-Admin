@@ -1084,7 +1084,7 @@ function CatalogPerfumeVariants({ form, onChange }: { form: ProductForm; onChang
                       className={`overflow-hidden rounded-xl border-2 ${selected ? "border-[#E8431A]" : "border-slate-700 hover:border-slate-500"}`}
                       onClick={() => commit(options.map((item, itemIndex) => itemIndex === index ? { ...item, imageUrl: photo.originalUrl } : item))}
                     >
-                      <img src={photo.thumbnailUrl || photo.originalUrl} alt="" className="h-14 w-14 object-cover" />
+                      <img src={photo.smallUrl || photo.thumbnailUrl || photo.originalUrl} alt="" loading="lazy" className="h-14 w-14 object-cover" />
                     </button>
                   );
                 })}
