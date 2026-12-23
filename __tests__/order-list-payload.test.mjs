@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 
-import { resolveOrderQueueStatus, statsFromOrders, statsFromStatusCounts } from "../lib/admin/order-status.ts";
+import { resolveOrderQueueStatus, statsFromOrders, statsFromStatusCounts, statusCountsErrorAction } from "../lib/admin/order-status.ts";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -72,10 +72,29 @@ describe("Fase D — estatísticas de pedidos contadas no servidor", () => {
     assert.deepEqual(statsFromStatusCounts([]), oldStats([]));
   });
 
-  test("a rota pede as contagens e só recua para as 250 encomendas se o servidor não as tiver", () => {
+  test("só recua para as 250 encomendas quando o servidor ainda não tem as contagens", () => {
+    for (const status of [404, 405, 501]) {
+      assert.equal(statusCountsErrorAction(status, false), "fallback", String(status));
+      assert.equal(statusCountsErrorAction(status, true), "fallback", String(status));
+    }
+    // servidor antigo: lê "status-counts" como id de encomenda e responde 400/500
+    assert.equal(statusCountsErrorAction(500, false), "fallback");
+    assert.equal(statusCountsErrorAction(400, false), "fallback");
+    // depois de as contagens responderem bem, um 500 é erro verdadeiro: sem o pedido pesado
+    assert.equal(statusCountsErrorAction(500, true), "relay");
+    assert.equal(statusCountsErrorAction(400, true), "relay");
+    for (const status of [401, 403, 429, 503]) {
+      assert.equal(statusCountsErrorAction(status, false), "relay", String(status));
+    }
+  });
+
+  test("a rota pede as contagens e deixa de insistir num servidor antigo durante 10 minutos", () => {
     const route = read("app/api/admin/orders/stats/route.ts");
     assert.match(route, /fetchBackend\(request, "\/admin\/orders\/status-counts"\)/);
-    assert.match(route, /new Set\(\[400, 404, 405, 500, 501\]\)/);
+    assert.match(route, /statusCountsErrorAction\(response\.status, endpointKnownToWork\) === "fallback"/);
+    assert.match(route, /const MISSING_RETRY_MS = 10 \* 60_000;/);
+    assert.match(route, /if \(Date\.now\(\) < endpointMissingUntil\)/);
+    assert.match(route, /endpointKnownToWork = true;/);
     assert.match(route, /"\/admin\/orders\?page=0&size=250&view=summary"/);
   });
 
@@ -97,7 +116,9 @@ describe("Fase D — estatísticas de pedidos contadas no servidor", () => {
   test("a gaveta carrega o rastreador quando a lista vem sem ele", () => {
     const view = read("components/admin/orders-management-view.tsx");
     assert.match(view, /`\/api\/admin\/orders\/\$\{orderId\}\/timeline-steps`/);
-    assert.match(view, /order\?\.trackingDetailSteps\s*\?\? \(loadedTrackingSteps && loadedTrackingSteps\.orderId === order\?\.id/);
+    assert.match(view, /const backendTrackingSteps = order\?\.trackingDetailSteps \?\? loadedForThisOrder\?\.steps \?\? \[\];/);
+    assert.match(view, /A carregar o rastreador…/);
+    assert.match(view, /Não foi possível carregar o rastreador\./);
     const route = read("app/api/admin/orders/[id]/timeline-steps/route.ts");
     assert.match(route, /fetchBackend\(request, `\/admin\/orders\/\$\{encodeURIComponent\(id\)\}`\)/);
     assert.match(route, /relayAuthFailure\(response\)/);

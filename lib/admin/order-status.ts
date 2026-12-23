@@ -230,3 +230,20 @@ export function statsFromStatusCounts(rows: BackendStatusCount[]) {
       : { method: row.paymentMethod ?? null, status: row.paymentStatus ?? null },
   }, Number(row.count ?? 0)), emptyOrdersStats());
 }
+
+/**
+ * O que fazer com uma resposta de erro de /admin/orders/status-counts:
+ * - "fallback": o servidor ainda não tem este endereço (404/405/501; um servidor antigo responde 400/500 porque
+ *   lê "status-counts" como o id de uma encomenda) → contar as 250 encomendas mais recentes, como antes;
+ * - "relay": erro verdadeiro → devolver o erro.
+ * Um 400/500 só conta como "servidor antigo" enquanto o endereço nunca respondeu bem nesta instância.
+ */
+export function statusCountsErrorAction(status: number, endpointKnownToWork: boolean): "fallback" | "relay" {
+  if (status === 404 || status === 405 || status === 501) {
+    return "fallback";
+  }
+  if ((status === 400 || status === 500) && !endpointKnownToWork) {
+    return "fallback";
+  }
+  return "relay";
+}
