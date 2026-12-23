@@ -312,10 +312,11 @@ function buildFilteredEndpoint(searchParams: URLSearchParams, page: number, size
     const toDate = date || undefined;
     const dateQuery =
       fromDate && toDate ? `&from=${encodeURIComponent(fromDate)}&to=${encodeURIComponent(toDate)}` : "";
-    return `/admin/orders/filters?status=${encodeURIComponent(status)}${dateQuery}&page=${page}&size=${size}`;
+    return `/admin/orders/filters?status=${encodeURIComponent(status)}${dateQuery}&page=${page}&size=${size}&view=summary`;
   }
 
-  return `/admin/orders?page=${page}&size=${size}`;
+  // view=summary: sem as linhas do tempo (a gaveta pede o rastreador ao abrir, em /timeline-steps).
+  return `/admin/orders?page=${page}&size=${size}&view=summary`;
 }
 
 export async function GET(request: NextRequest) {

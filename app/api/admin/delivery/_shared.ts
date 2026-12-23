@@ -380,7 +380,7 @@ async function backendFailure(response: Response, fallback: string) {
 }
 
 async function fetchOrdersFallback(request: NextRequest) {
-  const response = await fetchBackend(request, "/admin/orders?page=0&size=250");
+  const response = await fetchBackend(request, "/admin/orders?page=0&size=250&view=summary");
   await relayAuthFailure(response);
 
   if (!response.ok) {

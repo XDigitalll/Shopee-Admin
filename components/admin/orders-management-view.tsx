@@ -16,7 +16,7 @@ import { buildOrderWhatsAppMessage } from "@/lib/admin/whatsapp";
 import type { OrderQueueStatus } from "@/lib/admin/order-status";
 import { isActionRequired, sortOperationalQueue, type OperationalContext } from "@/lib/admin/operational-queue";
 import type { AdminModule } from "@/lib/admin/roles";
-import type { AdminOrderListItem, OrdersFilterState, OrdersStatsResponse } from "@/lib/admin/types";
+import type { AdminOrderListItem, OrdersFilterState, OrdersStatsResponse, TrackingStep } from "@/lib/admin/types";
 
 type DrawerAction = AdminOrderAction;
 
@@ -282,7 +282,36 @@ function OrdersDrawer({
   const actionRegionRef = useRef<HTMLDivElement | null>(null);
   const paymentValidated = isPaymentValidated(order?.paymentStatus ?? null);
   const cashOnDelivery = isCashOnDelivery(order);
-  const backendTrackingSteps = order?.trackingDetailSteps ?? [];
+  // A lista vem sem a linha do tempo detalhada (mais leve): a gaveta pede-a ao abrir e sempre que a lista se actualiza.
+  const [loadedTrackingSteps, setLoadedTrackingSteps] = useState<{ orderId: number; steps: TrackingStep[]; failed: boolean } | null>(null);
+  useEffect(() => {
+    if (!order || order.trackingDetailSteps != null) {
+      return;
+    }
+    let cancelled = false;
+    const orderId = order.id;
+    adminApiFetch<{ trackingDetailSteps?: TrackingStep[] | null }>(`/api/admin/orders/${orderId}/timeline-steps`)
+      .then((payload) => {
+        if (!cancelled) setLoadedTrackingSteps({ orderId, steps: payload?.trackingDetailSteps ?? [], failed: false });
+      })
+      .catch(() => {
+        // Mantém os passos já mostrados desta encomenda (se os havia); só avisa da falha.
+        if (!cancelled) {
+          setLoadedTrackingSteps((current) => ({
+            orderId,
+            steps: current && current.orderId === orderId ? current.steps : [],
+            failed: true,
+          }));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [order]);
+  const loadedForThisOrder = loadedTrackingSteps && loadedTrackingSteps.orderId === order?.id ? loadedTrackingSteps : null;
+  const backendTrackingSteps = order?.trackingDetailSteps ?? loadedForThisOrder?.steps ?? [];
+  const trackingStepsLoading = Boolean(order) && order?.trackingDetailSteps == null && !loadedForThisOrder;
+  const trackingStepsFailed = order?.trackingDetailSteps == null && Boolean(loadedForThisOrder?.failed);
   const orderWhatsAppMessage = order ? buildOrderWhatsAppMessage(order.number) : "";
 
   function primaryAction(orderItem: AdminOrderListItem | null): DrawerAction | null {
@@ -713,6 +742,14 @@ function OrdersDrawer({
               <p className="mb-4 text-xs font-semibold uppercase tracking-[0.2em] text-[var(--color-danger)]">
                 Rastreador
               </p>
+              {trackingStepsLoading ? (
+                <p className="text-sm text-[var(--color-text-secondary)]" role="status">A carregar o rastreador…</p>
+              ) : null}
+              {trackingStepsFailed ? (
+                <p className="text-sm text-[var(--color-danger)]" role="status">
+                  Não foi possível carregar o rastreador. Feche e abra o pedido para tentar outra vez.
+                </p>
+              ) : null}
               <div className="space-y-3">
                 {backendTrackingSteps.map((step, index) => {
                   const done = step.state === "COMPLETED";
