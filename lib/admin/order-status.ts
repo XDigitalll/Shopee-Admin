@@ -247,3 +247,23 @@ export function statusCountsErrorAction(status: number, endpointKnownToWork: boo
   }
   return "relay";
 }
+
+export type TrackerLoadResult<Step> = { orderId: number; steps: Step[]; failed: boolean };
+export type TrackerViewState = "loading" | "ready" | "empty" | "failed";
+
+/**
+ * O que a gaveta mostra no Rastreador. A lista leve vem sem etapas (`embeddedSteps` nulo), por isso a
+ * gaveta pede-as à parte; um resultado de outra encomenda nunca é usado, e enquanto não houver resposta
+ * para esta encomenda mostra-se o carregamento, não um rastreador vazio.
+ */
+export function resolveTrackerView<Step>(
+  orderId: number | null | undefined,
+  embeddedSteps: Step[] | null | undefined,
+  loaded: TrackerLoadResult<Step> | null,
+): { state: TrackerViewState; steps: Step[] } {
+  if (orderId == null) return { state: "loading", steps: [] };
+  if (embeddedSteps != null) return { state: embeddedSteps.length ? "ready" : "empty", steps: embeddedSteps };
+  if (!loaded || loaded.orderId !== orderId) return { state: "loading", steps: [] };
+  if (loaded.failed) return { state: "failed", steps: loaded.steps };
+  return { state: loaded.steps.length ? "ready" : "empty", steps: loaded.steps };
+}

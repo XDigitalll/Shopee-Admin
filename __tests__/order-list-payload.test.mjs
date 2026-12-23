@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 
-import { resolveOrderQueueStatus, statsFromOrders, statsFromStatusCounts, statusCountsErrorAction } from "../lib/admin/order-status.ts";
+import { resolveOrderQueueStatus, resolveTrackerView, statsFromOrders, statsFromStatusCounts, statusCountsErrorAction } from "../lib/admin/order-status.ts";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -116,11 +116,45 @@ describe("Fase D — estatísticas de pedidos contadas no servidor", () => {
   test("a gaveta carrega o rastreador quando a lista vem sem ele", () => {
     const view = read("components/admin/orders-management-view.tsx");
     assert.match(view, /`\/api\/admin\/orders\/\$\{orderId\}\/timeline-steps`/);
-    assert.match(view, /const backendTrackingSteps = order\?\.trackingDetailSteps \?\? loadedForThisOrder\?\.steps \?\? \[\];/);
+    assert.match(view, /resolveTrackerView\(order\?\.id, order\?\.trackingDetailSteps, loadedTrackingSteps\)/);
+    assert.match(view, /\}, \[order, trackingRetryKey\]\);/);
     assert.match(view, /A carregar o rastreador…/);
     assert.match(view, /Não foi possível carregar o rastreador\./);
+    assert.match(view, /onClick=\{retryTrackingSteps\}[^>]*>\s*Tentar novamente/);
+    assert.match(view, /Ainda não há etapas registadas para este pedido\./);
+    assert.match(view, /hidden=\{trackerView\.state === "loading" \|\| backendTrackingSteps\.length === 0\}/);
     const route = read("app/api/admin/orders/[id]/timeline-steps/route.ts");
     assert.match(route, /fetchBackend\(request, `\/admin\/orders\/\$\{encodeURIComponent\(id\)\}`\)/);
     assert.match(route, /relayAuthFailure\(response\)/);
+  });
+
+  describe("estado do Rastreador na gaveta", () => {
+    const steps = [{ key: "a", label: "Recebido", state: "COMPLETED" }];
+
+    test("sem resposta ainda: mostra carregamento e não um rastreador vazio", () => {
+      assert.deepEqual(resolveTrackerView(7, null, null), { state: "loading", steps: [] });
+    });
+
+    test("dados chegados: mostra a linha do tempo", () => {
+      assert.deepEqual(resolveTrackerView(7, null, { orderId: 7, steps, failed: false }), { state: "ready", steps });
+    });
+
+    test("sem etapas: estado de histórico vazio", () => {
+      assert.equal(resolveTrackerView(7, null, { orderId: 7, steps: [], failed: false }).state, "empty");
+      assert.equal(resolveTrackerView(7, [], null).state, "empty");
+    });
+
+    test("erro: estado de falha (com tentar novamente)", () => {
+      assert.deepEqual(resolveTrackerView(7, null, { orderId: 7, steps: [], failed: true }), { state: "failed", steps: [] });
+    });
+
+    test("resultado de outra encomenda nunca aparece: volta a carregar", () => {
+      assert.deepEqual(resolveTrackerView(8, null, { orderId: 7, steps, failed: false }), { state: "loading", steps: [] });
+      assert.deepEqual(resolveTrackerView(8, null, { orderId: 7, steps, failed: true }), { state: "loading", steps: [] });
+    });
+
+    test("etapas que já vêm com o pedido são usadas tal como estão", () => {
+      assert.deepEqual(resolveTrackerView(7, steps, { orderId: 7, steps: [], failed: true }), { state: "ready", steps });
+    });
   });
 });

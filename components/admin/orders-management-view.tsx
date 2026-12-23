@@ -13,7 +13,7 @@ import { adminApiFetch } from "@/lib/admin/api-client";
 import { formatDate, formatMoney, humanizeOrderStatus, humanizePaymentMethod } from "@/lib/admin/format";
 import { getOrderActionHint, getPrimaryOrderAction, type AdminOrderAction } from "@/lib/admin/order-actions";
 import { buildOrderWhatsAppMessage } from "@/lib/admin/whatsapp";
-import type { OrderQueueStatus } from "@/lib/admin/order-status";
+import { resolveTrackerView, type OrderQueueStatus, type TrackerLoadResult } from "@/lib/admin/order-status";
 import { isActionRequired, sortOperationalQueue, type OperationalContext } from "@/lib/admin/operational-queue";
 import type { AdminModule } from "@/lib/admin/roles";
 import type { AdminOrderListItem, OrdersFilterState, OrdersStatsResponse, TrackingStep } from "@/lib/admin/types";
@@ -283,7 +283,8 @@ function OrdersDrawer({
   const paymentValidated = isPaymentValidated(order?.paymentStatus ?? null);
   const cashOnDelivery = isCashOnDelivery(order);
   // A lista vem sem a linha do tempo detalhada (mais leve): a gaveta pede-a ao abrir e sempre que a lista se actualiza.
-  const [loadedTrackingSteps, setLoadedTrackingSteps] = useState<{ orderId: number; steps: TrackingStep[]; failed: boolean } | null>(null);
+  const [loadedTrackingSteps, setLoadedTrackingSteps] = useState<TrackerLoadResult<TrackingStep> | null>(null);
+  const [trackingRetryKey, setTrackingRetryKey] = useState(0);
   useEffect(() => {
     if (!order || order.trackingDetailSteps != null) {
       return;
@@ -307,11 +308,14 @@ function OrdersDrawer({
     return () => {
       cancelled = true;
     };
-  }, [order]);
-  const loadedForThisOrder = loadedTrackingSteps && loadedTrackingSteps.orderId === order?.id ? loadedTrackingSteps : null;
-  const backendTrackingSteps = order?.trackingDetailSteps ?? loadedForThisOrder?.steps ?? [];
-  const trackingStepsLoading = Boolean(order) && order?.trackingDetailSteps == null && !loadedForThisOrder;
-  const trackingStepsFailed = order?.trackingDetailSteps == null && Boolean(loadedForThisOrder?.failed);
+  }, [order, trackingRetryKey]);
+  const trackerView = resolveTrackerView(order?.id, order?.trackingDetailSteps, loadedTrackingSteps);
+  const backendTrackingSteps = trackerView.steps;
+  function retryTrackingSteps() {
+    // Volta ao estado «a carregar» e pede outra vez as etapas desta encomenda.
+    setLoadedTrackingSteps(null);
+    setTrackingRetryKey((key) => key + 1);
+  }
   const orderWhatsAppMessage = order ? buildOrderWhatsAppMessage(order.number) : "";
 
   function primaryAction(orderItem: AdminOrderListItem | null): DrawerAction | null {
@@ -742,15 +746,21 @@ function OrdersDrawer({
               <p className="mb-4 text-xs font-semibold uppercase tracking-[0.2em] text-[var(--color-danger)]">
                 Rastreador
               </p>
-              {trackingStepsLoading ? (
+              {trackerView.state === "loading" ? (
                 <p className="text-sm text-[var(--color-text-secondary)]" role="status">A carregar o rastreador…</p>
               ) : null}
-              {trackingStepsFailed ? (
-                <p className="text-sm text-[var(--color-danger)]" role="status">
-                  Não foi possível carregar o rastreador. Feche e abra o pedido para tentar outra vez.
-                </p>
+              {trackerView.state === "failed" ? (
+                <div className="mb-3 flex flex-wrap items-center gap-3" role="alert">
+                  <p className="text-sm text-[var(--color-danger)]">Não foi possível carregar o rastreador.</p>
+                  <button type="button" onClick={retryTrackingSteps} className="admin-button-muted px-3 py-1 text-xs">
+                    Tentar novamente
+                  </button>
+                </div>
               ) : null}
-              <div className="space-y-3">
+              {trackerView.state === "empty" ? (
+                <p className="text-sm text-[var(--color-text-secondary)]">Ainda não há etapas registadas para este pedido.</p>
+              ) : null}
+              <div className="space-y-3" hidden={trackerView.state === "loading" || backendTrackingSteps.length === 0}>
                 {backendTrackingSteps.map((step, index) => {
                   const done = step.state === "COMPLETED";
                   const active = step.state === "CURRENT";
