@@ -6,66 +6,49 @@ import {
   parseBackendJson,
   relayAuthFailure,
 } from "@/app/api/admin/_utils";
-import { resolveOrderQueueStatus } from "@/lib/admin/order-status";
-import type { OrdersStatsResponse } from "@/lib/admin/types";
+import {
+  statsFromOrders,
+  statsFromStatusCounts,
+  type BackendStatusCount,
+  type QueueStatsOrder,
+} from "@/lib/admin/order-status";
 
 type BackendPage<T> = {
   content?: T[];
 };
 
-type BackendOrder = {
-  status?: string | null;
-  type?: "EXTERNAL" | "INTERNAL" | null;
-  payment?: {
-    status?: string | null;
-    method?: string | null;
-  } | null;
-};
+// Servidor ainda sem /status-counts (um servidor antigo responde 400/500 a este endereço): conta-se como antes.
+const FALLBACK_STATUSES = new Set([400, 404, 405, 500, 501]);
 
-function isInternalCodOrder(order: BackendOrder) {
-  return order.type === "INTERNAL"
-    && (order.payment?.method === "CASH_ON_DELIVERY" || order.payment?.status === "COD_PENDING");
+/** Recuo: as 250 encomendas mais recentes, como antes (agora na versão leve, sem linhas do tempo). */
+async function statsFromRecentOrders(request: NextRequest) {
+  const response = await fetchBackend(request, "/admin/orders?page=0&size=250&view=summary");
+  await relayAuthFailure(response);
+
+  if (!response.ok) {
+    return jsonError("Nao foi possivel carregar os totais de pedidos.", response.status);
+  }
+
+  const payload = await parseBackendJson<BackendPage<QueueStatsOrder>>(response);
+  return NextResponse.json(statsFromOrders(payload?.content ?? []));
 }
 
 export async function GET(request: NextRequest) {
   try {
-    const response = await fetchBackend(request, "/admin/orders?page=0&size=250");
+    // Contagens feitas na base de dados, de TODAS as encomendas (antes: as 250 mais recentes, cada uma
+    // completa, ~2 MB). As filas e as regras são exactamente as mesmas (lib/admin/order-queue-stats).
+    const response = await fetchBackend(request, "/admin/orders/status-counts");
     await relayAuthFailure(response);
 
+    if (FALLBACK_STATUSES.has(response.status)) {
+      return await statsFromRecentOrders(request);
+    }
     if (!response.ok) {
       return jsonError("Nao foi possivel carregar os totais de pedidos.", response.status);
     }
 
-    const payload = await parseBackendJson<BackendPage<BackendOrder>>(response);
-    const orders = payload?.content ?? [];
-
-    const result = orders.reduce<OrdersStatsResponse>(
-      (stats, order) => {
-        const status = order.status ?? "UNDER_REVIEW";
-        const queueStatus = isInternalCodOrder(order) && ["CREATED", "PAYMENT_ON_DELIVERY_PENDING", "READY_FOR_FULFILLMENT"].includes(status)
-          ? "EXECUTION"
-          : resolveOrderQueueStatus(status);
-        stats.total += 1;
-
-        if (queueStatus === "ANALYSIS") stats.analysis += 1;
-        if (queueStatus === "PAYMENT") stats.payment += 1;
-        if (queueStatus === "EXECUTION") stats.execution += 1;
-        if (queueStatus === "COMPLETED") stats.completed += 1;
-        if (queueStatus === "CANCELLED") stats.cancelled += 1;
-
-        return stats;
-      },
-      {
-        total: 0,
-        analysis: 0,
-        payment: 0,
-        execution: 0,
-        completed: 0,
-        cancelled: 0,
-      }
-    );
-
-    return NextResponse.json(result);
+    const rows = (await parseBackendJson<BackendStatusCount[]>(response)) ?? [];
+    return NextResponse.json(statsFromStatusCounts(rows));
   } catch (error) {
     const status = Number(error instanceof Error ? error.message : 500);
     return jsonError("Nao foi possivel carregar os totais de pedidos.", Number.isFinite(status) ? status : 500);

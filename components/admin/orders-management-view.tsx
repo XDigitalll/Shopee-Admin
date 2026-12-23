@@ -16,7 +16,7 @@ import { buildOrderWhatsAppMessage } from "@/lib/admin/whatsapp";
 import type { OrderQueueStatus } from "@/lib/admin/order-status";
 import { isActionRequired, sortOperationalQueue, type OperationalContext } from "@/lib/admin/operational-queue";
 import type { AdminModule } from "@/lib/admin/roles";
-import type { AdminOrderListItem, OrdersFilterState, OrdersStatsResponse } from "@/lib/admin/types";
+import type { AdminOrderListItem, OrdersFilterState, OrdersStatsResponse, TrackingStep } from "@/lib/admin/types";
 
 type DrawerAction = AdminOrderAction;
 
@@ -282,7 +282,27 @@ function OrdersDrawer({
   const actionRegionRef = useRef<HTMLDivElement | null>(null);
   const paymentValidated = isPaymentValidated(order?.paymentStatus ?? null);
   const cashOnDelivery = isCashOnDelivery(order);
-  const backendTrackingSteps = order?.trackingDetailSteps ?? [];
+  // A lista vem sem a linha do tempo detalhada (mais leve): a gaveta pede-a ao abrir e sempre que a lista se actualiza.
+  const [loadedTrackingSteps, setLoadedTrackingSteps] = useState<{ orderId: number; steps: TrackingStep[] } | null>(null);
+  useEffect(() => {
+    if (!order || order.trackingDetailSteps != null) {
+      return;
+    }
+    let cancelled = false;
+    const orderId = order.id;
+    adminApiFetch<{ trackingDetailSteps?: TrackingStep[] | null }>(`/api/admin/orders/${orderId}/timeline-steps`)
+      .then((payload) => {
+        if (!cancelled) setLoadedTrackingSteps({ orderId, steps: payload?.trackingDetailSteps ?? [] });
+      })
+      .catch(() => {
+        if (!cancelled) setLoadedTrackingSteps({ orderId, steps: [] });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [order]);
+  const backendTrackingSteps = order?.trackingDetailSteps
+    ?? (loadedTrackingSteps && loadedTrackingSteps.orderId === order?.id ? loadedTrackingSteps.steps : []);
   const orderWhatsAppMessage = order ? buildOrderWhatsAppMessage(order.number) : "";
 
   function primaryAction(orderItem: AdminOrderListItem | null): DrawerAction | null {

@@ -406,7 +406,7 @@ export async function GET(request: NextRequest) {
     Number(statsPayload?.all ?? 0) > 0;
 
   if (shouldUseOrdersFallback) {
-    const ordersResponse = await fetchBackend(request, "/admin/orders?page=0&size=250");
+    const ordersResponse = await fetchBackend(request, "/admin/orders?page=0&size=250&view=summary");
     await relayAuthFailure(ordersResponse);
 
     if (ordersResponse.ok) {

@@ -204,7 +204,8 @@ function getClarificationForAttention(order: BackendOrder) {
 }
 
 async function fetchExternalOrders(request: NextRequest) {
-  const response = await fetchBackend(request, "/admin/orders?page=0&size=250");
+  // view=summary: as cotações não usam as linhas do tempo (eram ~45% de cada encomenda).
+  const response = await fetchBackend(request, "/admin/orders?page=0&size=250&view=summary");
   await relayAuthFailure(response);
 
   if (!response.ok) {
