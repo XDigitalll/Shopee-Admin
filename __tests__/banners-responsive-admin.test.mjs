@@ -295,13 +295,13 @@ describe("banner form", () => {
     assert.equal(bannerCtaWarning({ ...base, displayMode: "FULL_ART", ctaUrl: "/store" }), null);
   });
 
-  it("validates files: JPG/PNG/WebP up to 10 MB", () => {
+  it("validates files: JPG/PNG/WebP up to the upload limit", () => {
     assert.equal(bannerImageFileError({ name: "a.jpg", type: "image/jpeg", size: 1000 }), null);
     assert.equal(bannerImageFileError({ name: "a.webp", type: "image/webp", size: BANNER_MAX_IMAGE_SIZE_BYTES }), null);
     assert.equal(bannerImageFileError({ name: "a.PNG", type: "image/png", size: 10 }), null);
     assert.match(bannerImageFileError({ name: "a.gif", type: "image/gif", size: 10 }), /Formato/);
     assert.match(bannerImageFileError({ name: "a.jpg", type: "application/pdf", size: 10 }), /Formato/);
-    assert.match(bannerImageFileError({ name: "a.jpg", type: "image/jpeg", size: BANNER_MAX_IMAGE_SIZE_BYTES + 1 }), /10 MB/);
+    assert.match(bannerImageFileError({ name: "a.jpg", type: "image/jpeg", size: BANNER_MAX_IMAGE_SIZE_BYTES + 1 }), /excede 4 MB/);
     assert.match(bannerImageFileError({ name: "a.jpg", type: "image/jpeg", size: 0 }), /vazio/);
   });
 });
@@ -348,7 +348,7 @@ describe("banner admin UI wiring", () => {
     assert.match(slot, /\{value \? "Substituir" : "Carregar"\}/);
     assert.match(slot, /value && !required \?[\s\S]*Remover/);
     assert.match(slot, /object-contain/);
-    assert.match(slot, /até 10 MB/);
+    assert.match(slot, /até \{IMAGE_UPLOAD_MAX_MB\} MB/);
     assert.doesNotMatch(page + form + slot, /5 MB/);
   });
 

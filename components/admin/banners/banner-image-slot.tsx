@@ -12,6 +12,7 @@ import {
   type ResolvedBannerImage,
 } from "@/lib/admin/banner-presentation";
 import { BANNER_ACCEPTED_IMAGE_TYPES } from "@/lib/admin/banner-form";
+import { IMAGE_UPLOAD_MAX_MB } from "@/lib/admin/image-upload.mjs";
 import { BannerStoragePicker } from "./banner-storage-picker";
 
 type NaturalSize = { url: string; width: number; height: number };
@@ -127,7 +128,7 @@ export function BannerImageSlot({
               <line x1="12" y1="3" x2="12" y2="15" />
             </svg>
             <span className="text-xs font-semibold text-white/90">Clica ou arrasta</span>
-            <span className="text-[10px] text-white/60">JPG, PNG ou WebP · até 10 MB</span>
+            <span className="text-[10px] text-white/60">JPG, PNG ou WebP · até {IMAGE_UPLOAD_MAX_MB} MB</span>
           </span>
         )}
       </button>

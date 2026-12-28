@@ -69,9 +69,9 @@ describe("fotografias do catalogo: regras", () => {
     assert.equal(imageRemovalBlockReason({ published: false, savedCount: 1 }), null);
   });
 
-  it("aceita so JPG, PNG e WEBP ate 8 MB e explica os recusados", () => {
+  it("aceita so JPG, PNG e WEBP ate ao limite e explica os recusados", () => {
     const ok = { type: "image/png", size: 1000 };
-    const big = { type: "image/jpeg", size: 9 * 1024 * 1024 };
+    const big = { type: "image/jpeg", size: 4 * 1024 * 1024 + 1 };
     const gif = { type: "image/gif", size: 1000 };
     const result = splitImageFiles([ok, big, gif]);
     assert.deepEqual(result.accepted, [ok]);

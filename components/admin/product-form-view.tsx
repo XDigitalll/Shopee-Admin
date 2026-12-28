@@ -12,6 +12,7 @@ import type {
   CreateProductPayload,
   ImageLibraryItem,
 } from "@/lib/admin/types";
+import { IMAGE_TOO_LARGE_MESSAGE, IMAGE_UPLOAD_MAX_BYTES, IMAGE_UPLOAD_MAX_MB, uploadBatches } from "@/lib/admin/image-upload.mjs";
 import { ImagePickerModal } from "@/components/admin/image-picker-modal";
 import { AttentionDot } from "@/components/admin/attention-dot";
 import { isLowStockQuantity, isLowStockVariant, LOW_STOCK_THRESHOLD } from "@/lib/admin/stock-alerts";
@@ -103,7 +104,6 @@ const PRESET_COLORS = [
 const ACCEPTED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const ACCEPTED_IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp"];
 const ACCEPTED_IMAGE_INPUT = ACCEPTED_IMAGE_TYPES.join(",");
-const MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024;
 const INVALID_IMAGE_MESSAGE = "Formato invalido. Envie JPG, PNG ou WebP.";
 
 function hasAllowedImageMetadata(file: File) {
@@ -709,16 +709,19 @@ export function ProductFormView({ productId }: ProductFormViewProps) {
       const checks = await Promise.all(
         selected.map(async (file) => ({
           file,
-          valid: file.size <= MAX_IMAGE_SIZE_BYTES
+          valid: file.size <= IMAGE_UPLOAD_MAX_BYTES
             && hasAllowedImageMetadata(file)
             && await isSupportedImageBySignature(file),
         }))
       );
       const arr = checks.filter((item) => item.valid).map((item) => item.file);
       const rejectedCount = checks.length - arr.length;
+      let rejectedMessage: string | undefined;
 
       if (rejectedCount > 0) {
-        setErrors((prev) => ({ ...prev, images: INVALID_IMAGE_MESSAGE }));
+        const tooLarge = selected.some((file) => file.size > IMAGE_UPLOAD_MAX_BYTES);
+        rejectedMessage = tooLarge ? IMAGE_TOO_LARGE_MESSAGE : INVALID_IMAGE_MESSAGE;
+        setErrors((prev) => ({ ...prev, images: rejectedMessage }));
       } else {
         setErrors((prev) => ({ ...prev, images: undefined }));
       }
@@ -740,22 +743,25 @@ export function ProductFormView({ productId }: ProductFormViewProps) {
         // Edit mode: upload immediately
         setUploadingImages(true);
         try {
-          const fd = new FormData();
-          arr.forEach((f) => fd.append("files", f));
-          const updated = await adminApiFetch<AdminProduct>(`/api/admin/products/${productId}/images`, {
-            method: "POST",
-            body: fd,
-          });
-          const gallery: FormImage[] = (updated.gallery ?? []).map((img) => ({
-            id: String(img.id),
-            url: img.originalUrl,
-            thumbnailUrl: img.thumbnailUrl ?? undefined,
-            isPrimary: img.primaryImage,
-            displayOrder: img.displayOrder,
-            pending: false,
-          }));
-          setImages(gallery);
-          setErrors((prev) => ({ ...prev, images: undefined }));
+          // Um pedido por lote; a galeria é actualizada a cada lote, para mostrar o que já ficou guardado se um falhar.
+          for (const batch of uploadBatches(arr)) {
+            const fd = new FormData();
+            batch.forEach((f) => fd.append("files", f));
+            const updated = await adminApiFetch<AdminProduct>(`/api/admin/products/${productId}/images`, {
+              method: "POST",
+              body: fd,
+            });
+            const gallery: FormImage[] = (updated.gallery ?? []).map((img) => ({
+              id: String(img.id),
+              url: img.originalUrl,
+              thumbnailUrl: img.thumbnailUrl ?? undefined,
+              isPrimary: img.primaryImage,
+              displayOrder: img.displayOrder,
+              pending: false,
+            }));
+            setImages(gallery);
+          }
+          setErrors((prev) => ({ ...prev, images: rejectedMessage }));
         } catch (error) {
           setErrors((prev) => ({
             ...prev,
@@ -1032,8 +1038,8 @@ export function ProductFormView({ productId }: ProductFormViewProps) {
       alert(INVALID_IMAGE_MESSAGE);
       return;
     }
-    if (file.size > 8 * 1024 * 1024) {
-      alert("Imagem demasiado grande. Maximo 8 MB.");
+    if (file.size > IMAGE_UPLOAD_MAX_BYTES) {
+      alert(IMAGE_TOO_LARGE_MESSAGE);
       return;
     }
     if (newVariantImagePreview?.startsWith("blob:")) URL.revokeObjectURL(newVariantImagePreview);
@@ -1166,8 +1172,8 @@ export function ProductFormView({ productId }: ProductFormViewProps) {
       setBuilderFeedback({ type: "error", message: INVALID_IMAGE_MESSAGE });
       return;
     }
-    if (file.size > 8 * 1024 * 1024) {
-      setBuilderFeedback({ type: "error", message: "Imagem demasiado grande. Maximo 8 MB." });
+    if (file.size > IMAGE_UPLOAD_MAX_BYTES) {
+      setBuilderFeedback({ type: "error", message: IMAGE_TOO_LARGE_MESSAGE });
       return;
     }
     setBuilderRows((prev) =>
@@ -1358,8 +1364,8 @@ export function ProductFormView({ productId }: ProductFormViewProps) {
       alert(INVALID_IMAGE_MESSAGE);
       return;
     }
-    if (file.size > 5 * 1024 * 1024) {
-      alert("Imagem demasiado grande. Máximo 5 MB.");
+    if (file.size > IMAGE_UPLOAD_MAX_BYTES) {
+      alert(IMAGE_TOO_LARGE_MESSAGE);
       return;
     }
     if (editForm.imageFile && editForm.imagePreview) {
@@ -1538,13 +1544,15 @@ export function ProductFormView({ productId }: ProductFormViewProps) {
   async function uploadPendingImages(newProductId: string) {
     const fileImages = images.filter((i) => i.pending && i.file);
     if (fileImages.length > 0) {
-      const fd = new FormData();
-      fileImages.forEach((i) => fd.append("files", i.file!));
       try {
-        await adminApiFetch<AdminProduct>(`/api/admin/products/${newProductId}/images`, {
-          method: "POST",
-          body: fd,
-        });
+        for (const batch of uploadBatches(fileImages.map((i) => i.file!))) {
+          const fd = new FormData();
+          batch.forEach((file) => fd.append("files", file));
+          await adminApiFetch<AdminProduct>(`/api/admin/products/${newProductId}/images`, {
+            method: "POST",
+            body: fd,
+          });
+        }
       } catch (error) {
         throw new Error(`IMAGE_UPLOAD:${error instanceof Error ? error.message || INVALID_IMAGE_MESSAGE : INVALID_IMAGE_MESSAGE}`);
       }
@@ -2024,7 +2032,7 @@ export function ProductFormView({ productId }: ProductFormViewProps) {
                   Arraste imagens ou clique para seleccionar
                 </p>
                 <p className="mt-0.5 text-xs text-[var(--color-text-secondary)]">
-                  PNG, JPG, WEBP — máximo 10 MB cada
+                  PNG, JPG, WEBP — máximo {IMAGE_UPLOAD_MAX_MB} MB cada
                 </p>
               </div>
               {uploadingImages && (
@@ -2368,7 +2376,7 @@ export function ProductFormView({ productId }: ProductFormViewProps) {
                               <p className="text-[10px] font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]">
                                 Origem: {imageSourceLabel(editForm.imagePreview)}
                               </p>
-                              <p className="text-[10px] text-[var(--color-text-secondary)]">JPEG, PNG ou WebP · máx. 5 MB</p>
+                              <p className="text-[10px] text-[var(--color-text-secondary)]">JPEG, PNG ou WebP · máx. {IMAGE_UPLOAD_MAX_MB} MB</p>
                               {editForm.imageFile && <p className="text-[10px] font-semibold text-green-600">✓ {editForm.imageFile.name}</p>}
                             </div>
                           </div>

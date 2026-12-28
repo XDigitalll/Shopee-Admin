@@ -1,9 +1,10 @@
 // Regras das fotografias do catálogo por encomenda.
 // A ideia é uma só: a primeira fotografia é a capa (a que o cliente vê na loja).
 import type { CatalogImage, CatalogProduct } from "@/lib/admin/catalog-types";
+import { IMAGE_UPLOAD_MAX_BYTES, IMAGE_UPLOAD_MAX_MB } from "./image-upload.mjs";
 
 export const CATALOG_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
-export const CATALOG_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+export const CATALOG_IMAGE_MAX_BYTES = IMAGE_UPLOAD_MAX_BYTES;
 
 export const LAST_PUBLISHED_IMAGE_MESSAGE =
   "Um produto publicado precisa de pelo menos uma fotografia. Adiciona outra antes de remover esta, ou guarda o produto como rascunho.";
@@ -69,7 +70,7 @@ export function splitImageFiles(files: File[]): { accepted: File[]; message: str
   return {
     accepted,
     message: rejected
-      ? `${rejected} fotografia${rejected === 1 ? "" : "s"} ignorada${rejected === 1 ? "" : "s"}. Usa JPG, PNG ou WEBP com até 8 MB.`
+      ? `${rejected} fotografia${rejected === 1 ? "" : "s"} ignorada${rejected === 1 ? "" : "s"}. Usa JPG, PNG ou WEBP com até ${IMAGE_UPLOAD_MAX_MB} MB.`
       : "",
   };
 }

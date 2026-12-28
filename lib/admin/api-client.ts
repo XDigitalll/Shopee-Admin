@@ -52,6 +52,7 @@ function statusFallbackMessage(status?: number) {
   if (status === 403) return "Sem permissao para esta acao.";
   if (status === 404) return "Recurso nao encontrado.";
   if (status === 409) return "Esta operacao entrou em conflito com o estado atual. Atualiza os dados e tenta novamente.";
+  if (status === 413) return "O ficheiro e demasiado grande para ser enviado. Reduz o tamanho e tenta novamente.";
   if (status === 429) return "Muitas tentativas. Aguarda um pouco e tenta novamente.";
   if (typeof status === "number" && status >= 500) return "Erro interno. Tenta novamente.";
   return "Nao foi possivel concluir a operacao.";

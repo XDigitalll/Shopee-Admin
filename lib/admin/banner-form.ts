@@ -16,6 +16,7 @@ import type {
   BannerImagePosition,
 } from "./banner-presentation.ts";
 import type * as BannerPresentation from "./banner-presentation.ts";
+import { IMAGE_TOO_LARGE_MESSAGE, IMAGE_UPLOAD_MAX_BYTES } from "./image-upload.mjs";
 
 /**
  * Regras partilhadas com a loja (lib/admin/banner-presentation.ts), recebidas como parâmetro: este projecto não
@@ -76,8 +77,7 @@ export type BannerPayload = {
 
 export const BANNER_ACCEPTED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
 export const BANNER_ACCEPTED_IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp"] as const;
-/** Igual a app.upload.max-size-bytes / spring.servlet.multipart.max-file-size no backend. */
-export const BANNER_MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024;
+export const BANNER_MAX_IMAGE_SIZE_BYTES = IMAGE_UPLOAD_MAX_BYTES;
 
 export const BANNER_IMAGE_FIELD: Record<BannerDevice, "imageUrl" | "tabletImageUrl" | "mobileImageUrl"> = {
   desktop: "imageUrl",
@@ -221,7 +221,7 @@ export function bannerImageFileError(file: { name: string; type: string; size: n
   const typeOk = (BANNER_ACCEPTED_IMAGE_TYPES as readonly string[]).includes(file.type);
   const extensionOk = (BANNER_ACCEPTED_IMAGE_EXTENSIONS as readonly string[]).includes(extension);
   if (!typeOk || !extensionOk) return "Formato inválido. Envie JPG, PNG ou WebP.";
-  if (file.size > BANNER_MAX_IMAGE_SIZE_BYTES) return "A imagem excede 10 MB.";
+  if (file.size > BANNER_MAX_IMAGE_SIZE_BYTES) return IMAGE_TOO_LARGE_MESSAGE;
   if (file.size === 0) return "O ficheiro está vazio.";
   return null;
 }

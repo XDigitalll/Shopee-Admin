@@ -9,6 +9,7 @@ import { ApiError, adminApiFetch, getApiErrorMessage } from "@/lib/admin/api-cli
 import type { CatalogImage, CatalogPage, CatalogProduct, CatalogProductVariantDefinition, CatalogPromotion, CatalogTaxonomy } from "@/lib/admin/catalog-types";
 import type { QuoteOptionsResponse, ShippingRouteOption } from "@/lib/admin/types";
 import { orderedImages, productCoverUrl } from "@/lib/admin/catalog-images";
+import { IMAGE_TOO_LARGE_MESSAGE, IMAGE_UPLOAD_MAX_BYTES, IMAGE_UPLOAD_MAX_MB } from "@/lib/admin/image-upload.mjs";
 import { CatalogPhotoManager, type ImageDraft } from "@/components/admin/catalog-photo-manager";
 
 const CLIENT_APP_URL = (process.env.NEXT_PUBLIC_CLIENT_URL || "http://localhost:3000").replace(/\/$/, "");
@@ -1124,8 +1125,8 @@ function CatalogAssetUploader({
       onSelect({ file, previewUrl: "", status: "error", error: "Imagem inválida. Usa JPG, PNG ou WEBP." });
       return;
     }
-    if (file.size > 8 * 1024 * 1024) {
-      onSelect({ file, previewUrl: "", status: "error", error: "A imagem excede o limite de 8 MB." });
+    if (file.size > IMAGE_UPLOAD_MAX_BYTES) {
+      onSelect({ file, previewUrl: "", status: "error", error: IMAGE_TOO_LARGE_MESSAGE });
       return;
     }
     onSelect({ file, previewUrl: URL.createObjectURL(file), status: "ready" });
@@ -1151,7 +1152,7 @@ function CatalogAssetUploader({
           <span>
             <span className="block text-base font-black text-slate-100">Arrasta a imagem para aqui</span>
             <span className="mt-2 block text-sm leading-6 text-slate-400">ou clica para selecionar</span>
-            <span className="mt-1 block text-xs font-bold uppercase tracking-[0.14em] text-slate-500">PNG, JPG ou WEBP</span>
+            <span className="mt-1 block text-xs font-bold uppercase tracking-[0.14em] text-slate-500">PNG, JPG ou WEBP · até {IMAGE_UPLOAD_MAX_MB} MB</span>
           </span>
         )}
         <input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" onChange={(event) => selectFile(event.target.files?.[0])} />

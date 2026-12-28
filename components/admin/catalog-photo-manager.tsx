@@ -8,6 +8,7 @@ import { Dispatch, KeyboardEvent, PointerEvent, SetStateAction, useRef, useState
 import { adminApiFetch, getApiErrorMessage } from "@/lib/admin/api-client";
 import type { CatalogImage, CatalogProduct } from "@/lib/admin/catalog-types";
 import { imageRemovalBlockReason, moveTo, orderedImages, photoCountLabel, splitImageFiles } from "@/lib/admin/catalog-images";
+import { IMAGE_UPLOAD_MAX_MB } from "@/lib/admin/image-upload.mjs";
 
 export type ImageDraft = { id: string; file: File; previewUrl: string; status: "ready" | "uploading" | "error"; error?: string };
 type Notice = { tone: "success" | "error"; message: string } | null;
@@ -328,7 +329,7 @@ export function CatalogPhotoManager({
           <label className={`flex h-full cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed border-[#E8431A]/55 bg-[#E8431A]/5 px-3 text-center transition hover:bg-[#E8431A]/12 focus-within:ring-4 focus-within:ring-[#E8431A]/20 ${total ? "aspect-square" : "min-h-[180px] py-8"} ${locked ? "pointer-events-none opacity-60" : ""}`}>
             <span className="text-2xl font-black text-[#FF8066]" aria-hidden="true">+</span>
             <span className="mt-1 text-xs font-black text-slate-100 sm:text-sm">{total ? "Adicionar" : "Arrasta fotografias para aqui"}</span>
-            <span className="mt-1 hidden text-[11px] leading-4 text-slate-400 sm:block">{total ? "ou arrasta ficheiros" : "ou clica para selecionar · JPG, PNG ou WEBP até 8 MB"}</span>
+            <span className="mt-1 hidden text-[11px] leading-4 text-slate-400 sm:block">{total ? "ou arrasta ficheiros" : `ou clica para selecionar · JPG, PNG ou WEBP até ${IMAGE_UPLOAD_MAX_MB} MB`}</span>
             <input type="file" multiple accept="image/jpeg,image/png,image/webp" className="sr-only" disabled={locked} onChange={(event) => { addFiles(event.target.files); event.currentTarget.value = ""; }} />
           </label>
         </li>
