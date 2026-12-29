@@ -87,6 +87,7 @@ type BackendOrder = {
   primaryActionEndpoint?: string | null;
   primaryActionMethod?: string | null;
   allowedActions?: string[] | null;
+  billingModel?: string | null;
   trackingSummarySteps?: TrackingStep[] | null;
   trackingDetailSteps?: TrackingStep[] | null;
 };
@@ -189,6 +190,7 @@ function mapAdminOrder(order: BackendOrder): AdminOrderListItem {
     primaryActionEndpoint: order.primaryActionEndpoint ?? null,
     primaryActionMethod: order.primaryActionMethod ?? null,
     allowedActions: order.allowedActions ?? [],
+    billingModel: order.billingModel ?? null,
     trackingSummarySteps: order.trackingSummarySteps ?? null,
     trackingDetailSteps: order.trackingDetailSteps ?? null,
   };

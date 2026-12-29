@@ -1,4 +1,5 @@
 import { canPerform } from "@/lib/admin/permissions";
+import { isWeightBilled } from "@/lib/admin/quote-weight";
 import type { AdminRole } from "@/lib/admin/roles";
 
 type OrderActionSubject =
@@ -21,6 +22,7 @@ type OrderLike = {
   paymentStatus?: string | null;
   paymentMethod?: string | null;
   allowedActions?: string[];
+  billingModel?: string | null;
 };
 
 export type AdminOrderAction =
@@ -182,6 +184,14 @@ export function getAvailableOrderActions(
     return addCancelAction(actions, order, currentUser, detailSurface);
   }
 
+  // Cobranca por peso: chegar a sede nao basta. Pesar, avisar, esperar pela escolha e so depois avancar, na pagina do peso.
+  if (isWeightBilled(order) && status === "ARRIVED") {
+    if (canManageOrders(currentUser)) {
+      actions.push({ key: "weight-arrival", label: "Pesar e avisar o cliente", href: `/admin/weight/orders/${order.id}` });
+    }
+    return addCancelAction(actions, order, currentUser, detailSurface);
+  }
+
   // Levantamento na loja de um pedido por link: nao passa pelo delivery, fecha-se aqui.
   if (isExternalPickupOrder(order) && ["ARRIVED", "READY_FOR_DELIVERY"].includes(status)) {
     if (status === "ARRIVED" && canManageOrders(currentUser)) {
@@ -281,6 +291,9 @@ export function getPrimaryOrderAction(
 export function getOrderActionHint(order: OrderLike | null | undefined) {
   if (!order) return null;
   const status = getStatus(order);
+  if (status === "ARRIVED" && isWeightBilled(order)) {
+    return "Falta pesar, avisar o cliente e esperar pela escolha entre entrega e levantamento.";
+  }
   if (status === "ARRIVED" && order.deliveryMethod !== "STORE_PICKUP") {
     return "Este pedido ainda precisa ser marcado como pronto para entrega.";
   }

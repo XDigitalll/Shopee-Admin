@@ -120,6 +120,7 @@ export type AdminOrderListItem = {
   primaryActionLabel?: string | null;
   primaryActionEndpoint?: string | null;
   primaryActionMethod?: string | null;
+  billingModel?: string | null;
   allowedActions?: string[];
   trackingSummarySteps?: TrackingStep[] | null;
   trackingDetailSteps?: TrackingStep[] | null;
