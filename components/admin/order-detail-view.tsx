@@ -12,6 +12,7 @@ import { OrderProductsPanel } from "@/components/admin/billing/order-products-pa
 import { WhatsAppPhone } from "@/components/admin/whatsapp-link";
 import { adminApiFetch } from "@/lib/admin/api-client";
 import { formatMoney, humanizeOrderStatus, humanizePaymentMethod } from "@/lib/admin/format";
+import { OrderWeightHandover } from "@/components/admin/weight/weight-handover-panel";
 import { getAvailableOrderActions, getOrderActionHint, getPrimaryOrderAction, type AdminOrderAction } from "@/lib/admin/order-actions";
 import { canPerform } from "@/lib/admin/permissions";
 import { isWeightBilled, quoteShippingLabel } from "@/lib/admin/quote-weight";
@@ -1108,6 +1109,7 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
             ) : null}
           </section>
 
+          {weightBilled ? <OrderWeightHandover key={detail.status} orderId={orderId} onChanged={() => void refreshData()} /> : null}
           {externalOrder ? <OrderProductsPanel orderId={orderId} weightBilled={weightBilled} /> : null}
 
           <section className="admin-card p-4 sm:p-6">

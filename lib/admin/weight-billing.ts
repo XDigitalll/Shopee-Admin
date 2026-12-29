@@ -59,7 +59,8 @@ export type WeightOperation =
   | "RECORD_COURIER_PAYMENT"
   | "VOID_WEIGHT_PAYMENT"
   | "RESOLVE_COURIER_SHORTFALL"
-  | "REGENERATE_PICKUP_CODE";
+  | "REGENERATE_PICKUP_CODE"
+  | "NOTIFY_ARRIVAL";
 
 /** OrderStatus do backend (conjunto grande, partilhado com as encomendas): mantido como texto. */
 export type OrderStatusCode = string;
@@ -329,6 +330,50 @@ export type WeightOrderView = {
   pickupBlockedByRefund?: boolean;
   /** Fase 3.12: peso já pago numa encomenda cancelada (só quem vê a parte interna das Finanças). */
   cancellationRefund?: WeightCancellationRefundView | null;
+  /** Fase 3.14: aviso ao cliente e escolha de entrega ou levantamento (null = cargo sem acesso). */
+  handover?: WeightHandoverView | null;
+};
+
+export type HandoverChoice = "DELIVERY" | "STORE_PICKUP";
+
+export type WeightNoticeDeliveryView = {
+  channel: string | null;
+  status: string | null;
+  /** Vem sempre mascarado do backend. */
+  recipientMasked: string | null;
+  detail: string | null;
+  createdAt: string | null;
+  sentAt: string | null;
+};
+
+export type WeightHandoverView = {
+  /** Recepção encerrada e nenhuma correcção de peso por aprovar. */
+  weighingComplete: boolean;
+  /** Tudo o que é devido pelo peso está pago ou dispensado. */
+  paymentSettled: boolean;
+  choice: HandoverChoice | null;
+  chosenAt: string | null;
+  /** null = o cliente pode escolher agora. */
+  choiceProblem: string | null;
+  /** Porque não pode avançar (só com a encomenda na sede); null = pode. */
+  advanceProblem: string | null;
+  /** summary, notice e noticeProblem só para quem pode avisar o cliente. */
+  summary: {
+    packageCount: number;
+    totalWeightKg: Money;
+    totalAmountMzn: Money;
+    toPayMzn: Money;
+    proofUnderReview: boolean;
+    lines: { packageNo: number; weightKg: Money; ratePerKg: Money; amountMzn: Money }[];
+  } | null;
+  notice: {
+    notifiedAt: string | null;
+    notifiedBy: string | null;
+    /** false = o peso ou as cobranças mudaram depois do aviso. */
+    upToDate: boolean;
+    deliveries: WeightNoticeDeliveryView[];
+  } | null;
+  noticeProblem: string | null;
 };
 
 export type WeightCancellationRefundView = {
@@ -622,6 +667,7 @@ const OPERATION_LABELS: Record<WeightOperation, string> = {
   VOID_WEIGHT_PAYMENT: "Anular pagamentos confirmados por engano",
   RESOLVE_COURIER_SHORTFALL: "Resolver faltas de dinheiro do estafeta",
   REGENERATE_PICKUP_CODE: "Gerar um código de levantamento novo (a pedido do cliente)",
+  NOTIFY_ARRIVAL: "Avisar o cliente da chegada, do peso e do valor",
 };
 
 /** Etiqueta da operação; uma operação nova do backend usa o texto que o backend enviou. */
@@ -1560,4 +1606,121 @@ export function tierPriceDrops(rows: readonly TierRow[]) {
     const above = limit * Number(tiers[index + 1].ratePerKg);
     return above < at ? [{ limit: kgText(limit), at, above }] : [];
   });
+}
+
+// ───────────────────────────── fase 3.14: da pesagem à entrega ou ao levantamento ─────────────────────────────
+// Chegar à sede nunca basta para avançar. O painel mostra cinco passos separados; quem decide o que falta é o backend
+// (choiceProblem, noticeProblem e advanceProblem) e a escolha é sempre do cliente, na conta dele.
+
+/** Avisar o cliente da chegada, do peso e do valor — POST sem corpo. Repetir com os mesmos valores não envia nada. */
+export function weightArrivalNoticePath(orderId: string | number) {
+  return `${WEIGHT_API}/orders/${idOrThrow(orderId)}/arrival-notice`;
+}
+
+export type WeightArrivalNoticeResult = { orderId: number; sent: boolean; notifiedAt: string | null };
+
+export function handoverChoiceLabel(choice: HandoverChoice | null | undefined) {
+  if (choice === "DELIVERY") return "Entrega ao domicílio";
+  if (choice === "STORE_PICKUP") return "Levantamento na sede";
+  return "Por escolher";
+}
+
+export type HandoverStepKey = "weigh" | "notify" | "choice" | "payment" | "advance";
+/** done = feito; todo = é a vez da equipa; waiting = à espera do cliente; blocked = falta um passo anterior. */
+export type HandoverStepState = "done" | "todo" | "waiting" | "blocked";
+export type HandoverStep = { key: HandoverStepKey; title: string; state: HandoverStepState; detail: string };
+
+function capitalize(value: string) {
+  return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
+const BEFORE_ARRIVAL = new Set(["CREATED", "UNDER_REVIEW", "QUOTED", "APPROVED", "PENDING_PAYMENT", "PAID", "TO_PURCHASE", "PURCHASED", "ORDERED", "IN_TRANSIT"]);
+
+/** Os cinco passos, pela ordem em que acontecem. Vazio quando o cargo não os pode ver. */
+export function handoverSteps(view: Pick<WeightOrderView, "handover" | "delivery" | "packageCount" | "orderCancelled">): HandoverStep[] {
+  const handover = view.handover;
+  if (!handover || view.orderCancelled) return [];
+  const status = view.delivery?.orderStatus ?? null;
+  const early = status !== null && BEFORE_ARRIVAL.has(status);
+  const arrived = status === "ARRIVED";
+  const advanced = status !== null && !early && !arrived;
+  const packages = view.packageCount ?? handover.summary?.packageCount ?? 0;
+  const notice = handover.notice;
+  const summary = handover.summary;
+
+  const weigh: HandoverStep = {
+    key: "weigh",
+    title: "Registar pesagem",
+    ...(handover.weighingComplete
+      ? { state: "done", detail: "Todos os volumes pesados e a recepção encerrada." }
+      : early
+        ? { state: "blocked", detail: "Começa quando a encomenda chegar à sede." }
+        : {
+            state: "todo",
+            detail: packages > 0
+              ? `${packages} volume(s) registado(s). Encerre a recepção quando estiverem todos.`
+              : "Registe o peso e a fotografia da balança de cada volume.",
+          }),
+  };
+  const notify: HandoverStep = {
+    key: "notify",
+    title: "Notificar cliente",
+    ...(notice?.upToDate
+      ? { state: "done", detail: "O cliente foi avisado com o peso e o valor actuais." }
+      : advanced
+        ? { state: notice ? "done" : "blocked", detail: notice ? "O cliente foi avisado." : "A encomenda avançou sem este aviso." }
+        : handover.noticeProblem || !summary
+          ? { state: "blocked", detail: handover.noticeProblem ?? "Só a gestão de encomendas avisa o cliente." }
+          : { state: "todo", detail: notice ? "O peso ou o valor mudou depois do aviso: avise de novo." : "Confira os valores e avise o cliente." }),
+  };
+  const choice: HandoverStep = {
+    key: "choice",
+    title: "Consultar escolha do cliente",
+    ...(handover.choice
+      ? { state: "done", detail: `O cliente escolheu: ${handoverChoiceLabel(handover.choice).toLowerCase()}.` }
+      : handover.choiceProblem
+        ? { state: "blocked", detail: "O cliente escolhe depois de a pesagem e a cobrança estarem fechadas." }
+        : { state: "waiting", detail: "À espera de que o cliente escolha entre entrega e levantamento." }),
+  };
+  const payment: HandoverStep = {
+    key: "payment",
+    title: "Confirmar pagamento",
+    ...(handover.paymentSettled
+      ? { state: "done", detail: "O peso está pago ou dispensado." }
+      : summary?.proofUnderReview
+        ? { state: "todo", detail: "Há um comprovativo à espera de confirmação das Finanças." }
+        : handover.weighingComplete && !handover.choiceProblem
+          ? { state: "waiting", detail: "À espera do pagamento do cliente. Escolher a modalidade não conta como pagamento." }
+          : { state: "blocked", detail: "Falta fechar a pesagem e a cobrança." }),
+  };
+  const advance: HandoverStep = {
+    key: "advance",
+    title: "Avançar com entrega ou levantamento",
+    ...(advanced
+      ? { state: "done", detail: "A encomenda já avançou." }
+      : arrived && !handover.advanceProblem
+        ? { state: "todo", detail: handover.choice === "STORE_PICKUP" ? "Pode ficar pronta para levantamento." : "Pode ficar pronta para entrega." }
+        : { state: "blocked", detail: capitalize(handover.advanceProblem ?? "Só depois de a encomenda chegar à sede.") }),
+  };
+  return [weigh, notify, choice, payment, advance];
+}
+
+const NOTICE_CHANNELS: Record<string, string> = { EMAIL: "Email", WHATSAPP: "WhatsApp", TELEGRAM: "Telegram", IN_APP: "Conta do cliente" };
+const NOTICE_STATUS: Record<string, Meta> = {
+  PENDING: { label: "Por enviar", tone: "info" },
+  PROCESSING: { label: "A enviar", tone: "info" },
+  SENT: { label: "Enviado", tone: "success" },
+  FAILED: { label: "Falhou", tone: "danger" },
+  CANCELLED: { label: "Cancelado", tone: "neutral" },
+  SKIPPED: { label: "Não enviado", tone: "warning" },
+  UNCERTAIN: { label: "Sem confirmação", tone: "warning" },
+  REVIEW_REQUIRED: { label: "Por rever", tone: "warning" },
+};
+
+export function noticeChannelLabel(channel: string | null | undefined) {
+  return channel ? NOTICE_CHANNELS[channel] ?? channel : "--";
+}
+
+export function noticeStatus(status: string | null | undefined): Meta {
+  return status ? NOTICE_STATUS[status] ?? { label: status, tone: "neutral" } : { label: "--", tone: "neutral" };
 }

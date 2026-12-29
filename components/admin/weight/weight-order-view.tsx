@@ -26,6 +26,7 @@ import {
   text,
   useWeightResource,
 } from "@/components/admin/weight/weight-common";
+import { WeightHandoverPanel } from "@/components/admin/weight/weight-handover-panel";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { humanizeOrderStatus } from "@/lib/admin/format";
 import { hasPermission } from "@/lib/admin/permissions";
@@ -1165,7 +1166,7 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
       {notice ? <AdminBanner message={notice.text} tone={notice.failed ? "error" : "success"} /> : null}
       {loading && !data ? <WeightLoading message="A obter a cobrança por peso desta encomenda." /> : null}
       {error && !data ? <WeightLoadError error={error} onRetry={reload} deniedMessage={DENIED} /> : null}
-      {data ? <Body view={data} actions={actionsFor(data)} /> : null}
+      {data ? <Body view={data} actions={actionsFor(data)} onChanged={reload} /> : null}
       <ActionDialog
         request={dialog}
         onClose={() => setDialog(null)}
@@ -1183,7 +1184,7 @@ function canReceivePackage(view: OrderView) {
   return view.allPackagesReceivedAt === null && (view.allowedOperations ?? []).some((op) => op.operation === "RECEIVE_PACKAGE");
 }
 
-function Body({ view, actions }: { view: OrderView; actions: Actions }) {
+function Body({ view, actions, onChanged }: { view: OrderView; actions: Actions; onChanged: () => void }) {
   return (
     <>
       {view.orderCancelled ? (
@@ -1204,13 +1205,14 @@ function Body({ view, actions }: { view: OrderView; actions: Actions }) {
         </div>
       </Section>
 
+      <WeightHandoverPanel view={view} onChanged={onChanged} onReceive={canReceivePackage(view) ? actions.receive : undefined} />
       {view.cancellationRefund ? <CancellationRefundSection view={view} actions={actions} /> : null}
       <OperationsSection view={view} />
       {view.delivery ? <DeliverySection view={view} /> : null}
-      {view.packages ? <PackagesSection view={view} actions={actions} /> : null}
+      {view.packages ? <div id="pacotes" className="scroll-mt-28"><PackagesSection view={view} actions={actions} /></div> : null}
       {view.minimum ? <MinimumSection view={view} actions={actions} /> : null}
       <CourierCashSection view={view} actions={actions} />
-      {view.charges ? <ChargesSection view={view} actions={actions} /> : null}
+      {view.charges ? <div id="cobrancas" className="scroll-mt-28"><ChargesSection view={view} actions={actions} /></div> : null}
       {view.payments ? <PaymentsSection view={view} actions={actions} /> : null}
       {view.pickups ? <PickupsSection view={view} actions={actions} /> : null}
       {view.waivers ? <WaiversSection view={view} actions={actions} /> : null}

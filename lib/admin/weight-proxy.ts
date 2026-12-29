@@ -7,7 +7,7 @@
 // pagamento (pedir, autorizar, rejeitar e fila das pendentes). Fase 3.5: aprovar/rejeitar correcções de pacotes já
 // pagos, decidir diferenças e as duas filas das Finanças. Fase 3.8: executar a decisão (criar o reembolso ou a cobrança
 // adicional). Fase 3.11: filas dos comprovativos por validar e das cobranças paradas. Fase 3.12: pedir a devolução do
-// peso pago numa encomenda cancelada. Tudo o resto (outro método, outro
+// peso pago numa encomenda cancelada. Fase 3.14: avisar o cliente da chegada. Tudo o resto (outro método, outro
 // caminho, ids inválidos, segmentos estranhos) é recusado com 404 sem chegar ao backend.
 // A autorização efectiva é sempre do backend (SecurityConfig + @PreAuthorize + WeightVisibility).
 
@@ -64,6 +64,7 @@ const WEIGHT_RULES: Record<WeightProxyMethod, RegExp[]> = {
     "orders/:id/pickups",
     "orders/:id/pickup-code/regenerate",
     "orders/:id/cancellation-refunds",
+    "orders/:id/arrival-notice",
   ]),
 };
 
