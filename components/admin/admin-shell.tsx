@@ -21,6 +21,7 @@ export function AdminShell({
     payments: number;
     delivery: number;
     orphanOrders: number;
+    weight: number;
   };
 }) {
   const pathname = usePathname();

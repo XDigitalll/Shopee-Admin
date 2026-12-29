@@ -32,6 +32,7 @@ type SidebarCounters = {
   payments: number;
   delivery: number;
   orphanOrders: number;
+  weight: number;
 };
 
 type SidebarCounterKey = keyof SidebarCounters;
@@ -74,7 +75,7 @@ const sections = [
       { module: "orders", label: "Pedidos", href: "/admin/orders", icon: OrdersIcon, counterKey: "orders" },
       { module: "quotes", label: "Cotacoes externas", href: "/admin/external-quotes", icon: QuoteIcon, counterKey: "quotes" },
       // Só quem tem o módulo geral (o estafeta não: só abre a encomenda que lhe está atribuída).
-      { module: "weightBilling", label: "Cobrança por peso", href: "/admin/weight", icon: BoxIcon },
+      { module: "weightBilling", label: "Cobrança por peso", href: "/admin/weight", icon: BoxIcon, counterKey: "weight" },
     ] satisfies SidebarItem[],
   },
   {

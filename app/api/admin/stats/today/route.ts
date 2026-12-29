@@ -162,6 +162,11 @@ async function getDeliveryOnlyBadges(request: NextRequest) {
 }
 
 export async function GET(request: NextRequest) {
+  // O menu pede só os contadores, com muito mais frequência: não precisa das métricas do dia.
+  if (request.nextUrl.searchParams.get("only") === "badges") {
+    return NextResponse.json({ metrics: [], badges: await getOrderBadges(request) } satisfies TodayStatsResponse);
+  }
+
   const [dashboardResponse, badges] = await Promise.all([
     fetchBackend(request, "/admin/dashboard"),
     getOrderBadges(request),

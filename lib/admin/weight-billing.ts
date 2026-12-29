@@ -1499,6 +1499,31 @@ export function parseRefundAmount(raw: string, available: Money): { amount: stri
 /** Quem vê o estado das cobranças (CHARGE_STATUS no backend): decide se a lista das cobranças paradas aparece. */
 export const WEIGHT_OVERDUE_READERS = ["FINANCE_MANAGER", "ORDER_MANAGER", "CUSTOMER_SUPPORT", "ADMIN", "SUPER_ADMIN"] as const;
 
+/** Encomendas por peso em curso e o passo em falta em cada uma (mesmos cargos das cobranças paradas). */
+export const weightOpenOrdersPath = `${WEIGHT_API}/open-orders`;
+
+export type WeightOpenStage = "ON_THE_WAY" | "TO_WEIGH" | "TO_NOTIFY" | "WAITING_CUSTOMER" | "CUSTOMER_CHOSE";
+export type WeightOpenOrderView = {
+  orderId: number;
+  orderCode: string | null;
+  status: string;
+  stage: WeightOpenStage;
+  orderedAt: string | null;
+};
+
+export const WEIGHT_OPEN_STAGES: Record<WeightOpenStage, { label: string; hint: string; action: string; ours: boolean }> = {
+  TO_WEIGH: { label: "Por pesar", hint: "Pese cada pacote e declare que chegaram todos.", action: "Pesar agora", ours: true },
+  TO_NOTIFY: { label: "Cliente por avisar", hint: "Já está pesada: avise o cliente do peso e do valor.", action: "Avisar cliente", ours: true },
+  CUSTOMER_CHOSE: { label: "Cliente já escolheu", hint: "Confirme o pagamento do peso e avance a encomenda.", action: "Abrir encomenda", ours: false },
+  WAITING_CUSTOMER: { label: "À espera do cliente", hint: "O cliente ainda não escolheu entrega ou levantamento.", action: "Abrir encomenda", ours: false },
+  ON_THE_WAY: { label: "A caminho", hint: "Ainda não chegou à sede.", action: "Abrir encomenda", ours: false },
+};
+
+/** Quantas precisam já da equipa (contador do menu): por pesar ou com o cliente por avisar. */
+export function weightOrdersNeedingTeam(orders: readonly Pick<WeightOpenOrderView, "stage">[]) {
+  return orders.filter((order) => WEIGHT_OPEN_STAGES[order.stage]?.ours).length;
+}
+
 /** Cobranças por pagar há mais de 7 dias (todas as encomendas não canceladas). */
 export const weightOverdueChargesPath = `${WEIGHT_API}/charges/overdue`;
 /** Comprovativos de transferência por validar (todas as encomendas). */
