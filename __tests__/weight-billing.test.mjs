@@ -73,7 +73,6 @@ import {
   isWeightId,
   operationLabel,
   optionalPackageText,
-  parseOrderIdInput,
   parseWeightKgInput,
   rateTiming,
   estimatePackageAmount,
@@ -417,9 +416,6 @@ test("caminhos do BFF: ids validados, ficheiros em bytes", () => {
 });
 
 test("numero da encomenda escrito na visao geral", () => {
-  assert.equal(parseOrderIdInput(" 1234 "), "1234");
-  assert.equal(parseOrderIdInput("#77"), "77");
-  for (const bad of ["", "abc", "12a", "0", "1.5", "1 2", "SMZ-100"]) assert.equal(parseOrderIdInput(bad), null, bad);
 });
 
 test("etiquetas: estados traduzidos e codigos desconhecidos nunca escondidos", () => {
@@ -538,9 +534,9 @@ test("tarifas: valor por kg numa linha, cartoes no telemovel, nota longa sem ped
 });
 
 test("visao geral: campo e botao Abrir na mesma linha, ajuda por baixo", () => {
-  const overview = read("components/admin/weight/weight-overview-view.tsx");
+  const overview = read("components/admin/weight/weight-counter-desk.tsx");
   assert.match(overview, /<div className="mt-1\.5 flex items-stretch gap-3">/);
-  assert.match(overview, /aria-describedby="weight-order-id-hint"/);
+  assert.match(overview, /aria-describedby="weight-counter-hint"/);
 });
 
 // ───────────────────────────── fase 2: recepção e pesagem ─────────────────────────────

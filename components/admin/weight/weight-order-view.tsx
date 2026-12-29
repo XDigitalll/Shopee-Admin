@@ -967,22 +967,24 @@ function cancellationRefundDialog(view: OrderView, exceptional: boolean, onDone:
  * Entrega no balcão: pacotes prontos (pagos ou dispensados), nome e código de quem levanta; se não for o cliente, também
  * o nº do documento. O backend confere o código e volta a verificar tudo.
  */
-function pickupDialog(view: OrderView, onDone: (result: WeightPickupResult) => void): ActionRequest {
+export function pickupDialog(view: OrderView, onDone: (result: WeightPickupResult) => void, known?: { code: string; name: string }): ActionRequest {
   return {
     title: "Entregar pacotes no balcão",
-    message:
-      "Escolha os pacotes que saem agora. Peça o código de levantamento ao cliente e confira o nome. Se quem levanta não for o cliente, registe também o número do documento (BI ou outro).",
+    message: known
+      ? "Confira o nome e entregue. Se quem levanta não for o cliente, registe também o número do documento (BI ou outro)."
+      : "Escolha os pacotes que saem agora. Peça o código de levantamento ao cliente e confira o nome. Se quem levanta não for o cliente, registe também o número do documento (BI ou outro).",
     confirmLabel: "Entregar pacotes",
     fields: [
       ...pickablePackages(view).map((pkg) => ({
         name: `pkg_${pkg.id}`,
         kind: "checkbox" as const,
+        initial: "true",
         label: [`Pacote #${pkg.packageNo}`, pkg.weightKg !== null ? formatKg(pkg.weightKg) : null, pkg.billingStatus === "PAYMENT_WAIVED" ? "dispensado" : "pago"]
           .filter(Boolean)
           .join(" · "),
       })),
-      { name: "recipient", label: "Nome de quem levanta", kind: "text" as const, required: true, maxLength: 160 },
-      { name: "code", label: "Código de levantamento", kind: "text" as const, required: true, maxLength: 12, hint: "O cliente tem o código na sua conta (8 letras e algarismos)." },
+      { name: "recipient", label: "Nome de quem levanta", kind: "text" as const, required: true, maxLength: 160, initial: known?.name },
+      { name: "code", label: "Código de levantamento", kind: "text" as const, required: true, maxLength: 12, initial: known?.code, hint: "O cliente tem o código na sua conta (8 letras e algarismos)." },
       { name: "notCustomer", label: "Quem levanta não é o cliente", kind: "checkbox" as const },
       {
         name: "document",
