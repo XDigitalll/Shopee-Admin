@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { ActionError, AdminBanner, AdminCardListSkeleton, AdminFeedbackDock, AdminSpinner, ProcessingOverlay } from "@/components/admin/feedback-state";
+import { PaymentProof, hasPaymentProof } from "@/components/admin/payment-proof";
 import { WhatsAppPhone } from "@/components/admin/whatsapp-link";
 import { useAdminLiveRefresh } from "@/hooks/use-admin-live-refresh";
 import { useAsyncAction } from "@/hooks/useAsyncAction";
@@ -148,14 +149,6 @@ function difference(submission: PaymentSubmission) {
 function hasAmountMismatch(submission: PaymentSubmission | null) {
   if (!submission) return false;
   return Boolean(submission.amountMismatch) || submission.riskFlags?.includes("AMOUNT_MISMATCH");
-}
-
-function proofKind(submission: PaymentSubmission) {
-  const type = submission.proofType?.toLowerCase() || "";
-  const url = submission.proofUrl?.toLowerCase() || "";
-  if (type.includes("pdf") || url.endsWith(".pdf")) return "pdf";
-  if (type.startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(url)) return "image";
-  return submission.proofUrl ? "file" : "none";
 }
 
 const EMPTY_ALLOWED_ACTIONS = {
@@ -545,7 +538,7 @@ function SubmissionCard({
 
       <div className="mt-4 flex flex-wrap gap-2">{riskChips(flags)}</div>
       <div className="mt-4 flex items-center justify-between gap-3 text-xs text-[var(--color-text-secondary)]">
-        <span>{item.proofUrl ? "Comprovativo disponivel" : "Sem comprovativo"}</span>
+        <span>{hasPaymentProof(item) ? "Comprovativo disponivel" : "Sem comprovativo"}</span>
         <span>Dif.: {formatMoney(difference(item))}</span>
       </div>
     </button>
@@ -573,7 +566,6 @@ function SubmissionDrawer({
   actionError: string;
   canDecide: boolean;
 }) {
-  const proof = submission ? proofKind(submission) : "none";
   const allowed = allowedActionsFor(submission);
   const canOpenReview = allowed.canStartReview || Boolean(allowed.canReopenReview);
   const orderProductTotal = (submission?.orderItems ?? []).reduce(
@@ -685,28 +677,7 @@ function SubmissionDrawer({
 
             <OrderItemsSummary submission={submission} />
 
-            <section className="rounded-[24px] border border-[var(--color-border)] p-5">
-              <div className="flex items-center justify-between gap-3">
-                <h3 className="font-[family-name:var(--font-sora)] text-lg font-semibold">Comprovativo</h3>
-                {submission.proofUrl ? (
-                  <a href={submission.proofUrl} target="_blank" rel="noreferrer" download className="admin-button-muted">
-                    Abrir / download
-                  </a>
-                ) : null}
-              </div>
-              <div className="mt-4 overflow-hidden rounded-[20px] border border-[var(--color-border)] bg-[var(--color-background-tertiary)]">
-                {proof === "image" && submission.proofUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={submission.proofUrl} alt="Comprovativo de pagamento" className="max-h-[520px] w-full object-contain" />
-                ) : proof === "pdf" && submission.proofUrl ? (
-                  <iframe src={submission.proofUrl} title="Comprovativo PDF" className="h-[520px] w-full" />
-                ) : proof === "file" && submission.proofUrl ? (
-                  <div className="p-6 text-sm text-[var(--color-text-secondary)]">Ficheiro disponivel para abertura externa.</div>
-                ) : (
-                  <div className="p-6 text-sm text-[var(--color-text-secondary)]">Nenhum comprovativo anexado.</div>
-                )}
-              </div>
-            </section>
+            <PaymentProof key={submission.id} submission={submission} />
 
             <section className="rounded-[24px] border border-[var(--color-border)] p-5">
               <h3 className="font-[family-name:var(--font-sora)] text-lg font-semibold">Histórico do cliente</h3>

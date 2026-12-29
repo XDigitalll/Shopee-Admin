@@ -795,7 +795,9 @@ export type PaymentSubmission = {
   transactionReference: string | null;
   amount: number | null;
   currency: string | null;
+  /** Só comprovativos antigos. Os novos são privados e abrem por /api/admin/payment-submissions/{id}/proof. */
   proofUrl: string | null;
+  proofAvailable?: boolean | null;
   proofType: string | null;
   status: PaymentSubmissionStatus;
   bucket?: PaymentSubmissionQueue | null;
