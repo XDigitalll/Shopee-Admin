@@ -8,11 +8,14 @@ import { AdminBanner, AdminFeedbackDock, AdminListLoadingOverlay } from "@/compo
 import { ApiError, adminApiFetch, getApiErrorMessage } from "@/lib/admin/api-client";
 import type { CatalogImage, CatalogPage, CatalogProduct, CatalogProductVariantDefinition, CatalogPromotion, CatalogTaxonomy } from "@/lib/admin/catalog-types";
 import type { QuoteOptionsResponse, ShippingRouteOption } from "@/lib/admin/types";
+import { estimatePackageAmount, tierRangeLabel, type WeightTier } from "@/lib/admin/weight-billing";
 import { orderedImages, productCoverUrl } from "@/lib/admin/catalog-images";
 import { CatalogPhotoManager, type ImageDraft } from "@/components/admin/catalog-photo-manager";
 
 const CLIENT_APP_URL = (process.env.NEXT_PUBLIC_CLIENT_URL || "http://localhost:3000").replace(/\/$/, "");
 
+/** weightTiers: tarifa por kg em vigor ([] = ainda não há tarifa; null = não foi possível ler). */
+type CatalogPricingOptions = QuoteOptionsResponse & { weightTiers?: WeightTier[] | null };
 type Mode = "products" | "categories" | "brands" | "promotions";
 type Feedback = { tone: "success" | "error"; message: string } | null;
 type FieldErrors = Record<string, string>;
@@ -47,17 +50,17 @@ const emptyProduct = {
   routeId: "",
   shippingMode: "auto" as "auto" | "custom",
   customsMode: "auto" as "auto" | "custom",
-  commissionMode: "auto" as "auto" | "custom",
   supplierPrice: "",
   exchangeRateSnapshot: "",
   shippingCost: "",
   customsCost: "",
-  commissionValue: "",
   finalPrice: "",
   pricingMode: "FIXED_PRICE" as "FIXED_PRICE" | "QUOTE_REQUIRED",
   quoteMessage: "O preço poderá variar conforme disponibilidade, câmbio ou fornecedor. Respondemos rapidamente com uma cotação personalizada.",
   quoteResponseDeadline: "Respondemos com o preço final e prazo em até 24 horas.",
   weight: "",
+  // true = não sabemos o peso: o preço não o inclui e o cliente paga-o quando chegar a Maputo.
+  weightChargedOnArrival: true,
   estimatedDeliveryTime: "",
   estimatedDeliveryCustom: false,
   active: true,
@@ -311,6 +314,11 @@ function money(value: number | string | null | undefined) {
   return new Intl.NumberFormat("pt-MZ", { style: "currency", currency: "MZN", maximumFractionDigits: 0 }).format(Number(value || 0));
 }
 
+/** Com cêntimos: o valor do peso raramente é um número redondo. */
+function moneyExact(value: number | string | null | undefined) {
+  return new Intl.NumberFormat("pt-MZ", { style: "currency", currency: "MZN" }).format(Number(value || 0));
+}
+
 function parseNumber(value: string) {
   return value.trim() ? Number(value) : null;
 }
@@ -328,11 +336,11 @@ function slugify(value: string) {
     .replace(/^-+|-+$/g, "");
 }
 
-function activeRateFor(options: QuoteOptionsResponse | null, currency: string) {
+function activeRateFor(options: CatalogPricingOptions | null, currency: string) {
   return (options?.activeRates || []).find((rate) => rate.active && rate.baseCurrency === currency && rate.targetCurrency === "MZN") || null;
 }
 
-function routeById(options: QuoteOptionsResponse | null, routeId: string) {
+function routeById(options: CatalogPricingOptions | null, routeId: string) {
   return (options?.routes || []).find((route) => String(route.id) === routeId) || null;
 }
 
@@ -340,7 +348,7 @@ function routeLabel(route: ShippingRouteOption) {
   return `${route.origin?.label || route.origin?.city || "Origem"} → ${route.destination?.label || route.destination?.city || "Destino"}`;
 }
 
-function calculateCatalogPricing(form: ProductForm, options: QuoteOptionsResponse | null) {
+function calculateCatalogPricing(form: ProductForm, options: CatalogPricingOptions | null) {
   const route = routeById(options, form.routeId);
   const currency = form.currency || route?.currencyCode || "";
   const rate = activeRateFor(options, currency);
@@ -355,10 +363,12 @@ function calculateCatalogPricing(form: ProductForm, options: QuoteOptionsRespons
   const customsValue = Number(route?.customsValue ?? route?.customsPercent ?? 0);
   const automaticCustomsMzn = roundMoney(customsType === "FIXED" ? customsValue : productMzn * (customsValue / 100));
   const customsMzn = form.customsMode === "custom" ? roundMoney(Number(form.customsCost || 0)) : automaticCustomsMzn;
-  const commissionPercent = Number(route?.sitePercent || 0);
-  const automaticCommissionMzn = roundMoney(productMzn * (commissionPercent / 100));
-  const commissionMzn = form.commissionMode === "custom" ? roundMoney(Number(form.commissionValue || 0)) : automaticCommissionMzn;
-  const finalMzn = roundMoney(productMzn + shippingMzn + customsMzn + commissionMzn);
+  // Peso conhecido: entra no preço (mesma conta do backend). Desconhecido: paga-se à chegada e aqui vale zero.
+  const weightEstimate = form.weightChargedOnArrival || !options?.weightTiers?.length
+    ? null
+    : estimatePackageAmount({ tiers: options.weightTiers, ratePerKg: null }, form.weight);
+  const weightMzn = Number(weightEstimate?.amountMzn || 0);
+  const finalMzn = roundMoney(productMzn + shippingMzn + customsMzn + weightMzn);
 
   return {
     route,
@@ -372,13 +382,13 @@ function calculateCatalogPricing(form: ProductForm, options: QuoteOptionsRespons
     customsType,
     customsValue,
     customsMzn,
-    commissionPercent,
-    commissionMzn,
+    weightEstimate,
+    weightMzn,
     finalMzn,
   };
 }
 
-function withCatalogPricing(form: ProductForm, options: QuoteOptionsResponse | null) {
+function withCatalogPricing(form: ProductForm, options: CatalogPricingOptions | null) {
   const pricing = calculateCatalogPricing(form, options);
   return {
     ...form,
@@ -388,7 +398,6 @@ function withCatalogPricing(form: ProductForm, options: QuoteOptionsResponse | n
       ? form.shippingCost
       : pricing.shippingMzn > 0 ? String(pricing.shippingMzn) : "",
     customsCost: form.customsMode === "custom" ? form.customsCost : String(pricing.customsMzn),
-    commissionValue: form.commissionMode === "custom" ? form.commissionValue : String(pricing.commissionMzn),
     finalPrice: pricing.finalMzn > 0 ? String(pricing.finalMzn) : "",
     estimatedDeliveryTime: form.estimatedDeliveryTime,
   };
@@ -534,15 +543,14 @@ function productToForm(product: CatalogProduct, duplicate = false): ProductForm 
     routeId: product.routeId ? String(product.routeId) : "",
     shippingMode: product.shippingMode || "auto",
     customsMode: product.customsMode || "auto",
-    commissionMode: product.commissionMode || "auto",
     shippingCost: String(product.shippingCost || ""),
     customsCost: String(product.customsCost || ""),
-    commissionValue: String(product.commissionValue || ""),
     finalPrice: String(product.finalPrice || ""),
     pricingMode: product.pricingMode || "FIXED_PRICE",
     quoteMessage: product.quoteMessage || "O preço poderá variar conforme disponibilidade, câmbio ou fornecedor. Respondemos rapidamente com uma cotação personalizada.",
     quoteResponseDeadline: product.quoteResponseDeadline || "Respondemos com o preço final e prazo em até 24 horas.",
     weight: String(product.weight || ""),
+    weightChargedOnArrival: product.weightChargedOnArrival ?? true,
     estimatedDeliveryTime: product.estimatedDeliveryTime || product.estimatedDeadline || "",
     estimatedDeliveryCustom: Boolean(product.estimatedDeliveryTime || product.estimatedDeadline)
       && !estimatedDeliverySuggestions.includes(product.estimatedDeliveryTime || product.estimatedDeadline || ""),
@@ -575,17 +583,16 @@ function buildProductPayload(form: ProductForm, specs: SpecRow[], action: Produc
     routeId: form.routeId ? Number(form.routeId) : null,
     shippingMode: form.shippingMode,
     customsMode: form.customsMode,
-    commissionMode: form.commissionMode,
     supplierPrice: Number(form.supplierPrice || 0),
     exchangeRateSnapshot: parseNumber(form.exchangeRateSnapshot),
     shippingCost: parseNumber(form.shippingCost),
     customsCost: parseNumber(form.customsCost),
-    commissionValue: parseNumber(form.commissionValue),
     finalPrice: form.pricingMode === "QUOTE_REQUIRED" ? null : Number(form.finalPrice || 0),
     pricingMode: form.pricingMode,
     quoteMessage: form.pricingMode === "QUOTE_REQUIRED" ? form.quoteMessage || null : null,
     quoteResponseDeadline: form.pricingMode === "QUOTE_REQUIRED" ? form.quoteResponseDeadline || null : null,
     weight: parseNumber(form.weight),
+    weightChargedOnArrival: form.pricingMode === "FIXED_PRICE" ? form.weightChargedOnArrival : null,
     estimatedDeliveryTime: form.estimatedDeliveryTime.trim() || null,
     active: action === "publish" ? true : form.active && action !== "draft",
     featured: form.featured,
@@ -599,7 +606,12 @@ function buildProductPayload(form: ProductForm, specs: SpecRow[], action: Produc
   };
 }
 
-function getProductValidationError(form: ProductForm, images: ImageDraft[], action: ProductAction, options: QuoteOptionsResponse | null, template: CatalogSpecificationTemplate | null) {
+/** Variantes com preço próprio (volumes de perfume): o cliente paga esse preço, escrito à mão. */
+function hasPricedOptions(form: ProductForm) {
+  return form.variants.some((variant) => variant.options?.some((option) => Number(option.price || 0) > 0));
+}
+
+function getProductValidationError(form: ProductForm, images: ImageDraft[], action: ProductAction, options: CatalogPricingOptions | null, template: CatalogSpecificationTemplate | null) {
   if (!form.name.trim()) return "Indica o nome do produto.";
   if (form.pricingMode === "FIXED_PRICE" && !form.currency.trim()) return "Indica a moeda.";
   if (form.pricingMode === "FIXED_PRICE" && !Number(form.supplierPrice || 0)) return "Indica o preço do fornecedor.";
@@ -613,6 +625,15 @@ function getProductValidationError(form: ProductForm, images: ImageDraft[], acti
     }
     if (!pricing.route) return "Seleciona uma rota de transporte.";
     if (pricing.finalMzn <= 0) return "O preço final calculado não pode ser zero.";
+    if (!form.weightChargedOnArrival) {
+      if (!Number(form.weight || 0)) {
+        if (!hasPricedOptions(form)) return "Indica o peso do produto em kg, ou escolhe “Não sei o peso”.";
+      } else if (!options?.weightTiers?.length) {
+        return "Não há tarifa por kg para calcular o peso. Define-a em Cobrança por peso, ou escolhe “Não sei o peso”.";
+      } else if (!pricing.weightEstimate) {
+        return "O peso tem de ser em kg, com no máximo 3 casas decimais (gramas). Exemplo: 0.350.";
+      }
+    }
   }
   if (action === "publish") {
     const missingField = template?.fields.find((field) => field.required && (field.isVariant ? variantValues(form, field.key).length === 0 : !form.templateValues[field.key]));
@@ -842,13 +863,13 @@ function CatalogModal({
   );
 }
 
-function CatalogPriceSummary({ form, options }: { form: ProductForm; options: QuoteOptionsResponse | null }) {
+function CatalogPriceSummary({ form, options }: { form: ProductForm; options: CatalogPricingOptions | null }) {
   const pricing = calculateCatalogPricing(form, options);
   const rows = [
     ["Produto convertido", pricing.productMzn],
     ["Frete", pricing.shippingMzn],
     ["Alfândega", pricing.customsMzn],
-    ["Comissão", pricing.commissionMzn],
+    ...(form.weightChargedOnArrival ? [] : [["Peso", pricing.weightMzn] as const]),
   ] as const;
 
   return (
@@ -870,6 +891,12 @@ function CatalogPriceSummary({ form, options }: { form: ProductForm; options: Qu
             <span className="font-bold text-slate-100">{money(value)}</span>
           </div>
         ))}
+        {form.weightChargedOnArrival ? (
+          <div className="flex items-center justify-between gap-4 text-sm">
+            <span className="text-slate-400">Peso</span>
+            <span className="font-bold text-amber-300">Pago à chegada</span>
+          </div>
+        ) : null}
       </div>
       <div className="mt-4 rounded-2xl bg-[#E8431A] px-4 py-3">
         <span className="block text-xs font-bold uppercase tracking-[0.16em] text-white/75">Preço final visível ao cliente</span>
@@ -877,6 +904,87 @@ function CatalogPriceSummary({ form, options }: { form: ProductForm; options: Qu
       </div>
       <p className="mt-3 text-xs leading-5 text-slate-500">O produto guarda o preço original, a moeda e o snapshot da taxa usada na publicação.</p>
     </div>
+  );
+}
+
+function CatalogWeightSection({ form, options, onChange }: { form: ProductForm; options: CatalogPricingOptions | null; onChange: (form: ProductForm) => void }) {
+  const pricing = calculateCatalogPricing(form, options);
+  const tiers = options?.weightTiers;
+  const estimate = pricing.weightEstimate;
+  const typedWeight = Number(form.weight || 0) > 0;
+  const choices = [
+    { onArrival: false, title: "Sei o peso", text: "O valor do peso entra no preço. O cliente paga tudo de uma vez." },
+    { onArrival: true, title: "Não sei o peso", text: "O cliente paga agora o preço sem o peso. Quando chegar a Maputo pesamos e cobramos essa parte." },
+  ];
+
+  return (
+    <section id="catalog-section-weight" className="scroll-mt-24 rounded-3xl border border-white/10 bg-[#111827] p-4 md:p-5">
+      <h3 className="font-[family-name:var(--font-sora)] text-lg font-semibold text-slate-100">Peso</h3>
+      <div role="radiogroup" aria-label="Como se paga o peso" className="mt-4 grid gap-3 md:grid-cols-2">
+        {choices.map((choice) => {
+          const checked = form.weightChargedOnArrival === choice.onArrival;
+          return (
+            <label key={choice.title} className={`flex cursor-pointer items-start gap-3 rounded-2xl border p-4 transition ${checked ? "border-[#E8431A] bg-[#E8431A]/10" : "border-slate-700 bg-slate-950/50 hover:border-slate-500"}`}>
+              <input
+                type="radio"
+                name="catalog-weight-mode"
+                className="mt-1 h-4 w-4 shrink-0 accent-orange-500"
+                checked={checked}
+                onChange={() => onChange({ ...form, weightChargedOnArrival: choice.onArrival, weight: choice.onArrival ? "" : form.weight })}
+              />
+              <span className="min-w-0">
+                <strong className="block text-slate-100">{choice.title}</strong>
+                <span className="mt-1 block text-sm leading-6 text-slate-400">{choice.text}</span>
+              </span>
+            </label>
+          );
+        })}
+      </div>
+
+      {form.weightChargedOnArrival ? (
+        <div className="mt-4 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm leading-6 text-amber-100">
+          <p className="font-bold">O cliente vai ler na loja:</p>
+          <p className="mt-1">“O peso não está incluído neste preço. Quando o produto chegar a Maputo, pesamos e dizemos-te o valor a pagar.”</p>
+        </div>
+      ) : (
+        <div className="mt-4 grid gap-4 md:grid-cols-2">
+          <Field label="Peso do produto (kg)" helper="Peso de uma unidade, com a embalagem. Exemplo: 0.350 são 350 gramas.">
+            <input type="number" min="0" step="0.001" inputMode="decimal" className="admin-input bg-slate-950/60 text-slate-100" value={form.weight} onChange={(event) => onChange({ ...form, weight: event.target.value })} placeholder="0.350" />
+          </Field>
+          <div className="rounded-2xl border border-slate-700 bg-slate-950/70 p-4" aria-live="polite">
+            {!tiers ? (
+              <p className="text-sm font-semibold text-[#FF8066]">Não foi possível ler a tarifa por kg. Recarrega a página.</p>
+            ) : !tiers.length ? (
+              <p className="text-sm font-semibold text-[#FF8066]">Ainda não há tarifa por kg. Define-a em Cobrança por peso.</p>
+            ) : estimate ? (
+              <>
+                <p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-400">Valor do peso</p>
+                <p className="mt-1 font-[family-name:var(--font-sora)] text-2xl font-black text-slate-100">{moneyExact(estimate.amountMzn)}</p>
+                <p className="mt-1 text-sm text-slate-400">{String(Number(form.weight)).replace(".", ",")} kg × {moneyExact(estimate.ratePerKg)} por kg</p>
+              </>
+            ) : typedWeight ? (
+              <p className="text-sm font-semibold text-[#FF8066]">Usa no máximo 3 casas decimais (gramas).</p>
+            ) : (
+              <>
+                <p className="text-sm font-bold text-slate-200">Tarifa em vigor</p>
+                <ul className="mt-1 space-y-1 text-sm text-slate-400">
+                  {tiers.map((tier, index) => <li key={index} className="flex justify-between gap-4"><span>{tierRangeLabel(tiers, index)}</span><span>{moneyExact(tier.ratePerKg)} por kg</span></li>)}
+                </ul>
+              </>
+            )}
+          </div>
+          {estimate ? <p className="text-xs leading-5 text-slate-500 md:col-span-2">Se a tarifa por kg mudar, o preço deste produto só muda quando o voltares a guardar.</p> : null}
+        </div>
+      )}
+
+      {hasPricedOptions(form) ? (
+        <p className="mt-4 rounded-2xl border border-slate-700 bg-slate-950/50 p-4 text-sm leading-6 text-slate-300">
+          {form.weightChargedOnArrival
+            ? "Este produto tem preços por volume: o cliente paga o preço do volume que escolher, e o peso à chegada."
+            : "Este produto tem preços por volume, escritos à mão: é esse o preço que o cliente paga. O peso não é somado sozinho, por isso inclui-o no preço de cada volume."}
+        </p>
+      ) : null}
+    </section>
   );
 }
 
@@ -1192,7 +1300,7 @@ function CatalogProductForm({
   categories: CatalogTaxonomy[];
   brands: CatalogTaxonomy[];
   promotions: CatalogPromotion[];
-  quoteOptions: QuoteOptionsResponse | null;
+  quoteOptions: CatalogPricingOptions | null;
   onChange: (form: ProductForm) => void;
   onSpecsChange: (rows: SpecRow[]) => void;
   onDraftsChange: Dispatch<SetStateAction<ImageDraft[]>>;
@@ -1313,14 +1421,13 @@ function CatalogProductForm({
                   value={form.routeId}
                   onChange={(event) => {
                     const route = routeById(quoteOptions, event.target.value);
-                    updatePricedForm({ ...form, originId: route?.origin?.id ? String(route.origin.id) : form.originId, routeId: event.target.value, currency: route?.currencyCode || form.currency, shippingMode: "auto", customsMode: "auto", commissionMode: "auto" });
+                    updatePricedForm({ ...form, originId: route?.origin?.id ? String(route.origin.id) : form.originId, routeId: event.target.value, currency: route?.currencyCode || form.currency, shippingMode: "auto", customsMode: "auto" });
                   }}
                 >
                   <option value="">Seleciona a rota</option>
                   {routeOptions.map((route) => <option key={route.id} value={route.id}>{route.name} - {routeLabel(route)} - {route.currencyCode}</option>)}
                 </select>
               </Field>
-              <Field label="Peso"><input type="number" min="0" step="0.01" className="admin-input bg-slate-950/60 text-slate-100" value={form.weight} onChange={(event) => updatePricedForm({ ...form, weight: event.target.value })} /></Field>
               <Field label="Frete">
                 <select className="admin-input bg-slate-950/60 text-slate-100" value={form.shippingMode} onChange={(event) => updatePricedForm({ ...form, shippingMode: event.target.value as ProductForm["shippingMode"] })}>
                   <option value="auto">Automático pela rota</option>
@@ -1331,12 +1438,12 @@ function CatalogProductForm({
               <Field label="Taxa utilizada"><input readOnly className="admin-input bg-slate-950/60 text-slate-300" value={pricing.exchangeRate > 0 ? `1 ${pricing.currency} = ${pricing.exchangeRate} MT` : "Sem taxa activa"} /></Field>
               <Field label="Alfândega"><select className="admin-input bg-slate-950/60 text-slate-100" value={form.customsMode} onChange={(event) => updatePricedForm({ ...form, customsMode: event.target.value as ProductForm["customsMode"] })}><option value="auto">Automática pela rota</option><option value="custom">Valor personalizado</option></select></Field>
               {form.customsMode === "custom" ? <Field label="Alfândega personalizada em MZN"><input type="number" min="0" step="0.01" className="admin-input bg-slate-950/60 text-slate-100" value={form.customsCost} onChange={(event) => updatePricedForm({ ...form, customsCost: event.target.value })} /></Field> : <Field label="Alfândega calculada"><input readOnly className="admin-input bg-slate-950/60 text-slate-300" value={pricing.route ? (pricing.customsType === "FIXED" ? money(pricing.customsMzn) : `${pricing.customsValue}% (${money(pricing.customsMzn)})`) : "Seleciona uma rota"} /></Field>}
-              <Field label="Comissão"><select className="admin-input bg-slate-950/60 text-slate-100" value={form.commissionMode} onChange={(event) => updatePricedForm({ ...form, commissionMode: event.target.value as ProductForm["commissionMode"] })}><option value="auto">Automática pela rota</option><option value="custom">Valor personalizado</option></select></Field>
-              {form.commissionMode === "custom" ? <Field label="Comissão personalizada em MZN"><input type="number" min="0" step="0.01" className="admin-input bg-slate-950/60 text-slate-100" value={form.commissionValue} onChange={(event) => updatePricedForm({ ...form, commissionValue: event.target.value })} /></Field> : <Field label="Comissão calculada"><input readOnly className="admin-input bg-slate-950/60 text-slate-300" value={pricing.route ? `${pricing.commissionPercent}% (${money(pricing.commissionMzn)})` : "Seleciona uma rota"} /></Field>}
             </div>
             <CatalogPriceSummary form={form} options={quoteOptions} />
           </div>
         </section> : null}
+
+        {form.pricingMode === "FIXED_PRICE" ? <CatalogWeightSection form={form} options={quoteOptions} onChange={updatePricedForm} /> : null}
 
         <section id="catalog-section-content" className="scroll-mt-24 rounded-3xl border border-white/10 bg-[#111827] p-4 md:p-5">
           <h3 className="font-[family-name:var(--font-sora)] text-lg font-semibold text-slate-100">Conteúdo</h3>
@@ -1597,7 +1704,7 @@ function CatalogProductList({
                 {product.badges?.map((badge) => <span key={badge} className="rounded-full bg-[#E8431A]/15 px-2 py-1 text-xs font-bold text-[#FF8066]">{badge}</span>)}
               </div>
               <p className="mt-1 text-sm text-slate-400">{product.category?.name || "Sem categoria"} · {product.brand?.name || "Sem marca"} · {product.estimatedDeliveryTime || product.estimatedDeadline || "Sem prazo"}</p>
-              <p className="mt-2 font-[family-name:var(--font-sora)] text-xl font-black text-[#FF8066]">{product.pricingMode === "QUOTE_REQUIRED" ? "Preço sob consulta" : money(Number(product.finalPrice || 0))}</p>
+              <p className="mt-2 font-[family-name:var(--font-sora)] text-xl font-black text-[#FF8066]">{product.pricingMode === "QUOTE_REQUIRED" ? "Preço sob consulta" : money(Number(product.finalPrice || 0))}{product.weightChargedOnArrival ? <span className="ml-2 align-middle font-sans text-xs font-bold text-amber-300">+ peso à chegada</span> : null}</p>
               <p className="mt-1 line-clamp-2 text-sm leading-6 text-slate-400">{product.shortDescription || "Sem descrição curta."}</p>
             </div>
             <div className="col-span-2 flex flex-wrap content-start gap-2 lg:col-span-1 lg:max-w-[340px] lg:justify-end">
@@ -1744,21 +1851,20 @@ function productSnapshot(form: ProductForm, rows: SpecRow[]) {
 }
 
 /** Produtos antigos sem rota guardada: tenta reconhecer a rota pelos valores gravados. */
-function formWithGuessedRoute(product: CatalogProduct, form: ProductForm, options: QuoteOptionsResponse | null): ProductForm {
+function formWithGuessedRoute(product: CatalogProduct, form: ProductForm, options: CatalogPricingOptions | null): ProductForm {
   if (form.routeId || !options?.routes?.length) return form;
   const rate = Number(product.exchangeRateSnapshot || 0);
   const matchingRoutes = options.routes.filter((route) => route.currencyCode === product.currency);
   const route = matchingRoutes.find((item) => Math.abs(Number(item.shippingFee || 0) * rate - Number(product.shippingCost || 0)) < 0.02)
     || (matchingRoutes.length === 1 ? matchingRoutes[0] : undefined);
   if (!route) return form;
-  const autoForm = withCatalogPricing({ ...form, routeId: String(route.id), originId: String(route.origin.id), shippingMode: "auto", customsMode: "auto", commissionMode: "auto" }, options);
+  const autoForm = withCatalogPricing({ ...form, routeId: String(route.id), originId: String(route.origin.id), shippingMode: "auto", customsMode: "auto" }, options);
   return {
     ...form,
     routeId: String(route.id),
     originId: String(route.origin.id),
     shippingMode: Math.abs(Number(autoForm.shippingCost || 0) - Number(product.shippingCost || 0)) < 0.02 ? "auto" : "custom",
     customsMode: Math.abs(Number(autoForm.customsCost || 0) - Number(product.customsCost || 0)) < 0.02 ? "auto" : "custom",
-    commissionMode: Math.abs(Number(autoForm.commissionValue || 0) - Number(product.commissionValue || 0)) < 0.02 ? "auto" : "custom",
   };
 }
 
@@ -1779,7 +1885,7 @@ export function CatalogProductEditor({ productId, duplicateId }: { productId?: n
   const [categories, setCategories] = useState<CatalogTaxonomy[]>([]);
   const [brands, setBrands] = useState<CatalogTaxonomy[]>([]);
   const [promotions, setPromotions] = useState<CatalogPromotion[]>([]);
-  const [quoteOptions, setQuoteOptions] = useState<QuoteOptionsResponse | null>(null);
+  const [quoteOptions, setQuoteOptions] = useState<CatalogPricingOptions | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -1795,19 +1901,22 @@ export function CatalogProductEditor({ productId, duplicateId }: { productId?: n
       setLoadError("");
       try {
         const sourceId = productId || duplicateId;
-        const [categoryList, brandList, promotionList, options, product] = await Promise.all([
+        const [categoryList, brandList, promotionList, options, weightRate, product] = await Promise.all([
           adminApiFetch<CatalogTaxonomy[]>("/api/admin/catalog/categories"),
           adminApiFetch<CatalogTaxonomy[]>("/api/admin/catalog/brands"),
           adminApiFetch<CatalogPromotion[]>("/api/admin/catalog/promotions"),
           adminApiFetch<QuoteOptionsResponse>("/api/admin/quotes/options"),
+          // Sem a tarifa o resto do formulário continua a funcionar; a secção Peso explica o que falta.
+          adminApiFetch<{ tiers: WeightTier[] }>("/api/admin/catalog/weight-rate").catch(() => null),
           sourceId ? adminApiFetch<CatalogProduct>(`/api/admin/catalog/products/${sourceId}`) : Promise.resolve(null),
         ]);
         if (cancelled) return;
         setCategories(categoryList || []);
         setBrands(brandList || []);
         setPromotions(promotionList || []);
-        setQuoteOptions(options);
-        const nextForm = product ? formWithGuessedRoute(product, productToForm(product, Boolean(duplicateId)), options) : emptyProduct;
+        const pricingOptions: CatalogPricingOptions = { ...options, weightTiers: weightRate?.tiers ?? null };
+        setQuoteOptions(pricingOptions);
+        const nextForm = product ? formWithGuessedRoute(product, productToForm(product, Boolean(duplicateId)), pricingOptions) : emptyProduct;
         const rows = specsToRows(product?.specifications);
         setForm(nextForm);
         setSpecRows(rows);
@@ -1953,7 +2062,7 @@ export function CatalogProductEditor({ productId, duplicateId }: { productId?: n
   const sections = [
     ["catalog-section-info", "Informação"],
     ["catalog-section-photos", `Fotografias (${photoCount})`],
-    ...(form.pricingMode === "FIXED_PRICE" ? [["catalog-section-price", "Preço"]] : []),
+    ...(form.pricingMode === "FIXED_PRICE" ? [["catalog-section-price", "Preço"], ["catalog-section-weight", "Peso"]] : []),
     ["catalog-section-content", "Conteúdo"],
     ["catalog-section-visibility", "Visibilidade"],
   ];
@@ -2023,6 +2132,7 @@ export function CatalogProductEditor({ productId, duplicateId }: { productId?: n
                 <ChecklistItem done={Boolean(form.name.trim())} label="Nome do produto" />
                 <ChecklistItem done={photoCount > 0} label={photoCount ? `${photoCount} fotografia${photoCount === 1 ? "" : "s"}` : "Pelo menos uma fotografia"} />
                 {form.pricingMode === "FIXED_PRICE" ? <ChecklistItem done={Boolean(pricing.route) && pricing.finalMzn > 0} label="Preço, moeda e rota" /> : null}
+                {form.pricingMode === "FIXED_PRICE" ? <ChecklistItem done={form.weightChargedOnArrival || Boolean(pricing.weightEstimate) || (hasPricedOptions(form) && !form.weight)} label={form.weightChargedOnArrival ? "Peso: pago à chegada" : "Peso incluído no preço"} /> : null}
                 <ChecklistItem done={Boolean(form.categoryId)} label="Categoria (recomendado)" />
               </ul>
             </div>
@@ -2152,11 +2262,15 @@ export function CatalogAdminView({ mode }: { mode: Mode }) {
     try {
       const form = productToForm(product);
       const template = categoryTemplate(categories, form.categoryId);
-      await adminApiFetch(`/api/admin/catalog/products/${product.id}`, {
+      const saved = await adminApiFetch<CatalogProduct>(`/api/admin/catalog/products/${product.id}`, {
         method: "PUT",
         body: JSON.stringify(buildProductPayload({ ...form, active: !product.active }, specsToRows(product.specifications), !product.active ? "publish" : "draft", template)),
       });
-      setFeedback({ tone: "success", message: product.active ? `"${product.name}" passou a rascunho: já não aparece na loja.` : `"${product.name}" foi publicado.` });
+      // Guardar recalcula o preço com o câmbio e a tarifa de hoje: se mudou, dizer.
+      const before = Number(product.finalPrice || 0);
+      const after = Number(saved?.finalPrice || 0);
+      const priceChange = after > 0 && before !== after ? ` O preço foi actualizado de ${money(before)} para ${money(after)}.` : "";
+      setFeedback({ tone: "success", message: product.active ? `"${product.name}" passou a rascunho: já não aparece na loja.${priceChange}` : `"${product.name}" foi publicado.${priceChange}` });
       await load(page, true);
     } catch (error) {
       setFeedback({ tone: "error", message: getApiErrorMessage(error) || "Não foi possível alterar o estado do produto." });

@@ -15,7 +15,7 @@ register(
     `),
 );
 
-const { handoverChoiceLabel, handoverSteps, noticeStatus, weightArrivalNoticePath, weightCloseWithoutWeighingPath } = await import("../lib/admin/weight-billing.ts");
+const { handoverChoiceLabel, handoverSteps, noticeStatus, weightArrivalNoticePath, weightCloseWithoutWeighingPath, weightTotals } = await import("../lib/admin/weight-billing.ts");
 const { resolveWeightBackendPath } = await import("../lib/admin/weight-proxy.ts");
 const { getAvailableOrderActions, getOrderActionHint } = await import("../lib/admin/order-actions.ts");
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
@@ -31,15 +31,15 @@ const view = (status, handover = {}, extra = {}) => ({ delivery: { orderStatus: 
 const states = (value) => Object.fromEntries(handoverSteps(value).map((step) => [step.key, step.state]));
 
 test("passos: a chegada so abre a pesagem", () => {
-  assert.deepEqual(states(view("IN_TRANSIT")), { weigh: "blocked", notify: "blocked", choice: "blocked", payment: "blocked", advance: "blocked" });
-  assert.deepEqual(states(view("ARRIVED")), { weigh: "todo", notify: "blocked", choice: "blocked", payment: "blocked", advance: "blocked" });
+  assert.deepEqual(states(view("IN_TRANSIT")), { weigh: "blocked", charge: "blocked", notify: "blocked", choice: "blocked", payment: "blocked", advance: "blocked" });
+  assert.deepEqual(states(view("ARRIVED")), { weigh: "todo", charge: "blocked", notify: "blocked", choice: "blocked", payment: "blocked", advance: "blocked" });
 });
 
 test("passos: pesada e cobrada, avisa-se e espera-se pelo cliente; escolher nao paga", () => {
   const priced = { weighingComplete: true, choiceProblem: null, noticeProblem: null, advanceProblem: "por pagar" };
-  assert.deepEqual(states(view("ARRIVED", priced)), { weigh: "done", notify: "todo", choice: "waiting", payment: "waiting", advance: "blocked" });
+  assert.deepEqual(states(view("ARRIVED", priced)), { weigh: "done", charge: "done", notify: "todo", choice: "waiting", payment: "waiting", advance: "blocked" });
   const chosen = { ...priced, choice: "DELIVERY", notice: { upToDate: true, deliveries: [] } };
-  assert.deepEqual(states(view("ARRIVED", chosen)), { weigh: "done", notify: "done", choice: "done", payment: "waiting", advance: "blocked" });
+  assert.deepEqual(states(view("ARRIVED", chosen)), { weigh: "done", charge: "done", notify: "done", choice: "done", payment: "waiting", advance: "blocked" });
   assert.equal(states(view("ARRIVED", { ...chosen, summary: { ...summary, proofUnderReview: true } })).payment, "todo");
   assert.equal(states(view("ARRIVED", { ...chosen, notice: { upToDate: false, deliveries: [] } })).notify, "todo", "valor mudou");
   assert.equal(states(view("ARRIVED", { ...chosen, paymentSettled: true, advanceProblem: null })).advance, "todo");
@@ -77,7 +77,7 @@ test("painel: escritas so por billingWrite e presente nas duas paginas", () => {
   const panel = read("components/admin/weight/weight-handover-panel.tsx");
   assert.doesNotMatch(panel, /adminApiFetch|Idempotency-Key/);
   assert.equal((panel.match(/billingWrite(<[^>]*>)?\(/g) ?? []).length, 3);
-  assert.match(read("components/admin/weight/weight-order-view.tsx"), /<WeightHandoverPanel view=\{view\}/);
+  assert.match(read("components/admin/weight/weight-order-view.tsx"), /<WeightHandoverPanel\s+view=\{view\}/);
   assert.match(read("components/admin/order-detail-view.tsx"), /weightBilled \? <OrderWeightHandover/);
 });
 
@@ -91,4 +91,27 @@ test("fecho excepcional sem pesagem: caminho fechado, so com autorizacao do back
   const panel = read("components/admin/weight/weight-handover-panel.tsx");
   assert.match(panel, /exceptional\?\.available \? \(/);
   assert.match(panel, /name: "reason", label: "Motivo", kind: "textarea", required: true/);
+});
+
+test("pesagem registada sem cobranca: o valor ja aparece e o passo seguinte e cobrar", () => {
+  const pkg = { id: 1, packageNo: 1, physicalStatus: "RECEIVED", billingStatus: "UNBILLED", pickupStatus: "AWAITING_PICKUP", correctionPending: false, weightKg: 1.5, ratePerKg: 300, amountMzn: 450 };
+  const empty = { ...summary, totalWeightKg: 1.5, totalAmountMzn: 0, toPayMzn: 0 };
+  const registered = view("ARRIVED", { summary: empty }, { packageCount: 1, packages: [pkg], charges: [], waivers: [], minimum: null });
+  const totals = weightTotals(registered);
+  assert.deepEqual([totals.count, totals.weightKg, totals.unbilledCount, totals.toChargeMzn, totals.totalMzn], [1, 1.5, 1, 450, 450]);
+  assert.equal(handoverSteps(registered)[0].title, "Fechar a pesagem");
+  assert.match(handoverSteps(registered)[0].detail, /1 pacote pesado\. Já chegaram todos/);
+  assert.equal(states(registered).charge, "blocked", "primeiro fecha-se a pesagem");
+  const closed = { ...registered, handover: { ...registered.handover, weighingComplete: true } };
+  assert.equal(states(closed).charge, "todo");
+  assert.equal(states({ ...closed, packages: [{ ...pkg, billingStatus: "IN_CHARGE" }] }).charge, "done");
+});
+
+test("pagina do peso: fechar a pesagem tambem cobra, e o raro fica em Outras opcoes", () => {
+  const page = read("components/admin/weight/weight-order-view.tsx");
+  const finish = page.slice(page.indexOf("function finishWeighingRequest"), page.indexOf("function reopenReceptionRequest"));
+  assert.ok(finish.indexOf('weightReceptionPath(view.orderId, "complete")') < finish.indexOf("weightChargesPath(view.orderId)"));
+  assert.match(finish, /A pesagem ficou fechada, mas a cobrança não foi criada/);
+  assert.match(finish, /exceptional\s+\? \[\{ name: "reason"[^\]]*required: true/);
+  assert.match(page, /Outras opções/);
 });

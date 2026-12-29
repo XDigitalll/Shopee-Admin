@@ -291,7 +291,7 @@ export function ShippingRouteManager({
               <Field label="Reserva de risco (%)" htmlFor="route-riskPercent" error={errors.riskPercent}>
                 <input id="route-riskPercent" className={inputClass} inputMode="decimal" value={form.riskPercent} onChange={(e) => update({ riskPercent: e.target.value })} placeholder="10" {...invalid("riskPercent")} />
               </Field>
-              <Field label="Serviço ShopeeMz (%)" htmlFor="route-sitePercent" error={errors.sitePercent}>
+              <Field label="Serviço ShopeeMz (%)" hint="Não conta no catálogo nem nas encomendas por peso." htmlFor="route-sitePercent" error={errors.sitePercent}>
                 <input id="route-sitePercent" className={inputClass} inputMode="decimal" value={form.sitePercent} onChange={(e) => update({ sitePercent: e.target.value })} placeholder="15" {...invalid("sitePercent")} />
               </Field>
             </div>

@@ -83,15 +83,15 @@ export type CatalogProduct = {
   routeId?: number | null;
   shippingMode?: "auto" | "custom" | null;
   customsMode?: "auto" | "custom" | null;
-  commissionMode?: "auto" | "custom" | null;
   shippingCost?: number | null;
   customsCost?: number | null;
-  commissionValue?: number | null;
   finalPrice?: number | null;
   pricingMode?: "FIXED_PRICE" | "QUOTE_REQUIRED" | null;
   quoteMessage?: string | null;
   quoteResponseDeadline?: string | null;
   weight?: number | null;
+  /** Preço fixo: true = o cliente paga o peso à chegada; false = já está no preço. Null nos produtos sob cotação. */
+  weightChargedOnArrival?: boolean | null;
   estimatedDeadline?: string | null;
   estimatedDeliveryTime?: string | null;
   active: boolean;

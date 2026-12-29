@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 
 import {
   ActionDialog,
@@ -69,7 +69,9 @@ import {
   receivePackageErrorMessage,
   receptionActions,
   requestOutcomeMessage,
+  handoverSteps,
   requiredReason,
+  weightTotals,
   scalePhotoError,
   selectedPackageIds,
   settlementChoices,
@@ -272,6 +274,48 @@ function declareAllRequest(view: OrderView, onDone: () => void): ActionRequest {
   };
 }
 
+/** Motivo proposto na intervenção do SUPER_ADMIN; continua obrigatório e pode ser mudado antes de confirmar. */
+const CHARGE_REASON = "Cobrança do peso dos pacotes recebidos na sede.";
+
+/**
+ * «Chegaram todos»: fecha a recepção e, se o cargo pode, cria logo a cobrança de tudo o que falta cobrar. São as duas
+ * operações de sempre, uma a seguir à outra. Se só a segunda falhar, a recepção fica fechada e o passo «Criar cobrança»
+ * continua disponível; por isso não se repete a primeira.
+ */
+function finishWeighingRequest(view: OrderView, onDone: (message: string, failed: boolean) => void): ActionRequest {
+  const packageIds = chargeablePackages(view).map((pkg) => pkg.id);
+  if (!chargeActions(view).create || packageIds.length === 0) {
+    return declareAllRequest(view, () => onDone("Pesagem fechada: chegaram todos os pacotes.", false));
+  }
+  const exceptional = chargeActions(view).createExceptional;
+  const totals = weightTotals(view);
+  const minimum = Number(view.minimum?.minimumAmountMzn ?? 0) > 0;
+  return {
+    title: "Chegaram todos: fechar e cobrar",
+    message: `${totals.count === 1 ? "1 pacote" : `${totals.count} pacotes`}, ${formatKg(totals.weightKg)}. Vai cobrar ${money(totals.toChargeMzn)}${minimum ? ", mais o acerto da taxa mínima se for preciso" : ""}. Depois só falta avisar o cliente.`,
+    confirmLabel: `Fechar e cobrar ${money(totals.toChargeMzn)}`,
+    fields: exceptional
+      ? [{ name: "reason", label: "Motivo", kind: "textarea", required: true, initial: CHARGE_REASON, hint: `Fica na auditoria. Mínimo ${WEIGHT_REASON_MIN} caracteres.` }]
+      : [],
+    submit: async (values) => {
+      const reason = exceptional ? requiredReason(values.reason, `Indique o motivo (mínimo ${WEIGHT_REASON_MIN} caracteres).`) : null;
+      if (reason?.error) throw new Error(reason.error);
+      try {
+        await billingWrite(weightReceptionPath(view.orderId, "complete"), "POST", {});
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível fechar a pesagem."));
+      }
+      try {
+        const body = reason ? { packageIds, reason: reason.value } : { packageIds };
+        const result = await billingWrite<WeightChargeResult>(weightChargesPath(view.orderId), "POST", body);
+        onDone(`Pesagem fechada e cobrança criada: ${money(result.totalAmountMzn)}. Agora avise o cliente.`, false);
+      } catch (failure) {
+        onDone(`A pesagem ficou fechada, mas a cobrança não foi criada. ${weightWriteErrorMessage(failure, "Tente outra vez em «Criar cobrança».")}`, true);
+      }
+    },
+  };
+}
+
 function reopenReceptionRequest(view: OrderView, onDone: () => void): ActionRequest {
   return {
     title: "Reabrir a recepção",
@@ -385,12 +429,14 @@ function newChargeRequest(view: OrderView, counter: boolean, exceptional: boolea
       ...candidates.map((pkg) => ({
         name: `pkg_${pkg.id}`,
         kind: "checkbox" as const,
+        // As Finanças costumam cobrar tudo; no pedido do cliente é ele que escolhe.
+        initial: counter ? undefined : "true",
         label: [`Pacote #${pkg.packageNo}`, pkg.weightKg !== null ? formatKg(pkg.weightKg) : null, pkg.amountMzn !== null ? money(pkg.amountMzn) : null]
           .filter(Boolean)
           .join(" · "),
       })),
       ...(exceptional && !counter
-        ? [{ name: "reason", label: "Motivo da intervenção", kind: "textarea" as const, required: true, hint: `Mínimo ${WEIGHT_REASON_MIN} caracteres. Fica na auditoria.` }]
+        ? [{ name: "reason", label: "Motivo da intervenção", kind: "textarea" as const, required: true, initial: CHARGE_REASON, hint: `Mínimo ${WEIGHT_REASON_MIN} caracteres. Fica na auditoria.` }]
         : []),
     ],
     submit: async (values) => {
@@ -990,6 +1036,7 @@ type Actions = {
   correct: (pkg: WeightPackageView) => void;
   voidPackage: (pkg: WeightPackageView) => void;
   declareAll: () => void;
+  finish: () => void;
   reopen: () => void;
   minimum: (remove: boolean) => void;
   createCharge: () => void;
@@ -1047,6 +1094,7 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
         ),
       voidPackage: (pkg) => open(voidPackageRequest(pkg, () => setNotice(`Pacote #${pkg.packageNo} anulado.`))),
       declareAll: () => open(declareAllRequest(view, () => setNotice("Recepção encerrada: chegaram todos os pacotes."))),
+      finish: () => open(finishWeighingRequest(view, setNotice)),
       reopen: () => open(reopenReceptionRequest(view, () => setNotice("Recepção reaberta."))),
       minimum: (remove) =>
         open(
@@ -1167,9 +1215,6 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
           <h1 className="mt-1 font-[family-name:var(--font-sora)] text-2xl font-semibold text-[var(--color-text-primary)]">
             Cobrança por peso {data?.orderCode ? `· ${data.orderCode}` : `· encomenda ${orderId}`}
           </h1>
-          <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
-            Pacotes, recepção, taxa mínima, cobranças, pagamentos, dispensas e diferenças. Os levantamentos chegam numa próxima fase.
-          </p>
         </div>
       </header>
 
@@ -1197,40 +1242,84 @@ function canReceivePackage(view: OrderView) {
   return view.allPackagesReceivedAt === null && (view.allowedOperations ?? []).some((op) => op.operation === "RECEIVE_PACKAGE");
 }
 
+/**
+ * Primeiro o que é preciso agora; o resto fica em «Outras opções», fechado. Uma secção só sobe para fora quando tem
+ * alguma coisa para mostrar ou para decidir, por isso nenhum pedido pendente fica escondido.
+ */
 function Body({ view, actions, onChanged }: { view: OrderView; actions: Actions; onChanged: () => void }) {
+  const steps = handoverSteps(view);
+  const guided = steps.length > 0;
+  const weighing = steps.find((step) => step.key === "weigh")?.state === "todo";
+  const charge = chargeActions(view);
+  const inOffice = view.delivery?.orderStatus === "ARRIVED";
+  const finance = view.finance;
+  const financePending = Boolean(finance)
+    && (finance!.reviews.length > 0 || finance!.corrections.length > 0 || (finance!.courierShortfalls ?? []).length > 0);
+  const pickup = pickupActions(view);
+
+  const sections: Array<{ key: string; main: boolean; node: ReactNode }> = [
+    { key: "cash", main: true, node: <CourierCashSection view={view} actions={actions} /> },
+    ...(view.charges
+      ? [{ key: "charges", main: view.charges.length > 0 || (!guided && (charge.create || charge.request)), node: <div id="cobrancas" className="scroll-mt-28"><ChargesSection view={view} actions={actions} /></div> }]
+      : []),
+    ...(view.payments && view.payments.length > 0 ? [{ key: "payments", main: true, node: <PaymentsSection view={view} actions={actions} /> }] : []),
+    ...(view.pickups ? [{ key: "pickups", main: view.pickups.length > 0 || pickup.handOver || Boolean(view.pickupBlockedByRefund), node: <PickupsSection view={view} actions={actions} /> }] : []),
+    ...(view.requests && view.requests.length > 0
+      ? [{ key: "requests", main: view.requests.some((request) => request.status === "PENDING_FINANCE"), node: <RequestsSection view={view} actions={actions} /> }]
+      : []),
+    ...(view.waivers ? [{ key: "waivers", main: view.waivers.some((waiver) => waiver.status === "PENDING"), node: <WaiversSection view={view} actions={actions} /> }] : []),
+    ...(view.delivery ? [{ key: "delivery", main: !inOffice, node: <DeliverySection view={view} /> }] : []),
+    ...(view.minimum ? [{ key: "minimum", main: false, node: <MinimumSection view={view} actions={actions} /> }] : []),
+    ...(finance ? [{ key: "finance", main: financePending, node: <FinanceSection view={view} actions={actions} /> }] : []),
+    { key: "operations", main: false, node: <OperationsSection view={view} /> },
+  ];
+
   return (
     <>
       {view.orderCancelled ? (
         <AdminBanner message="Encomenda cancelada: as cobranças por pagar foram canceladas e já não se aceitam cobranças, dispensas nem pagamentos do peso." />
       ) : null}
-      <Section title="Resumo">
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Fact label="Encomenda">{text(view.orderCode ?? view.orderId)}</Fact>
-          {view.packageCount !== null ? <Fact label="Pacotes">{view.packageCount}</Fact> : null}
-          {view.packageCount !== null ? (
-            <Fact label="Recepção">
-              {view.allPackagesReceivedAt ? `Encerrada em ${dateTime(view.allPackagesReceivedAt)}` : "Aberta"}
-            </Fact>
-          ) : null}
-          {view.packagesAwaitingPickup !== null ? <Fact label="Por levantar">{view.packagesAwaitingPickup}</Fact> : null}
-          {view.totalWeightKg !== null ? <Fact label="Peso total">{formatKg(view.totalWeightKg)}</Fact> : null}
-          {view.amountDueOnDelivery !== null ? <Fact label="A receber na entrega">{money(view.amountDueOnDelivery)}</Fact> : null}
-        </div>
-      </Section>
+      {guided ? null : (
+        <Section title="Resumo">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <Fact label="Encomenda">{text(view.orderCode ?? view.orderId)}</Fact>
+            {view.packageCount !== null ? <Fact label="Pacotes">{view.packageCount}</Fact> : null}
+            {view.packageCount !== null ? (
+              <Fact label="Recepção">
+                {view.allPackagesReceivedAt ? `Encerrada em ${dateTime(view.allPackagesReceivedAt)}` : "Aberta"}
+              </Fact>
+            ) : null}
+            {view.packagesAwaitingPickup !== null ? <Fact label="Por levantar">{view.packagesAwaitingPickup}</Fact> : null}
+            {view.totalWeightKg !== null ? <Fact label="Peso total">{formatKg(view.totalWeightKg)}</Fact> : null}
+            {view.amountDueOnDelivery !== null ? <Fact label="A receber na entrega">{money(view.amountDueOnDelivery)}</Fact> : null}
+          </div>
+        </Section>
+      )}
 
-      <WeightHandoverPanel view={view} onChanged={onChanged} onReceive={canReceivePackage(view) ? actions.receive : undefined} />
+      <WeightHandoverPanel
+        view={view}
+        onChanged={onChanged}
+        weighing={{
+          receive: canReceivePackage(view) ? actions.receive : undefined,
+          finish: receptionActions(view).complete ? actions.finish : undefined,
+          charge: charge.create ? actions.createCharge : undefined,
+        }}
+      />
       {view.cancellationRefund ? <CancellationRefundSection view={view} actions={actions} /> : null}
-      <OperationsSection view={view} />
-      {view.delivery ? <DeliverySection view={view} /> : null}
-      {view.packages ? <div id="pacotes" className="scroll-mt-28"><PackagesSection view={view} actions={actions} /></div> : null}
-      {view.minimum ? <MinimumSection view={view} actions={actions} /> : null}
-      <CourierCashSection view={view} actions={actions} />
-      {view.charges ? <div id="cobrancas" className="scroll-mt-28"><ChargesSection view={view} actions={actions} /></div> : null}
-      {view.payments ? <PaymentsSection view={view} actions={actions} /> : null}
-      {view.pickups ? <PickupsSection view={view} actions={actions} /> : null}
-      {view.waivers ? <WaiversSection view={view} actions={actions} /> : null}
-      {view.requests ? <RequestsSection view={view} actions={actions} /> : null}
-      {view.finance ? <FinanceSection view={view} actions={actions} /> : null}
+      {view.packages ? <div id="pacotes" className="scroll-mt-28"><PackagesSection view={view} actions={actions} guided={weighing} /></div> : null}
+      {sections.filter((section) => section.main).map((section) => <Fragment key={section.key}>{section.node}</Fragment>)}
+      <details className="group">
+        <summary className="admin-card flex min-h-14 cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 sm:px-6 [&::-webkit-details-marker]:hidden">
+          <span className="min-w-0">
+            <span className="block text-sm font-semibold text-[var(--color-text-primary)]">Outras opções</span>
+            <span className="block text-sm text-[var(--color-text-secondary)]">Taxa mínima, dispensas, código de levantamento e contas internas. Só para casos especiais.</span>
+          </span>
+          <span aria-hidden="true" className="text-lg text-[var(--color-text-secondary)] transition-transform group-open:rotate-180">⌄</span>
+        </summary>
+        <div className="mt-4 space-y-6">
+          {sections.filter((section) => !section.main).map((section) => <Fragment key={section.key}>{section.node}</Fragment>)}
+        </div>
+      </details>
     </>
   );
 }
@@ -1287,8 +1376,8 @@ function OperationsSection({ view }: { view: OrderView }) {
   const operations = view.allowedOperations ?? [];
   return (
     <Section
-      title="O que pode fazer"
-      description="Segundo as permissões do seu cargo. O estado da encomenda é verificado pelo sistema em cada operação."
+      title="Permissões do seu cargo"
+      description="Só para consulta: os botões aparecem quando a operação é possível."
     >
       {operations.length === 0 ? (
         <EmptyNote>O seu cargo só consulta esta encomenda.</EmptyNote>
@@ -1305,11 +1394,6 @@ function OperationsSection({ view }: { view: OrderView }) {
               </li>
             ))}
           </ul>
-          <p className="mt-3 text-xs text-[var(--color-text-secondary)]">
-            A recepção, a correcção e a anulação de pacotes fazem-se na secção «Pacotes»; a taxa mínima e as cobranças nas
-            suas secções. Os botões das outras operações ficam disponíveis nas próximas fases. Uma intervenção excepcional
-            do SUPER_ADMIN fica registada na auditoria.
-          </p>
         </>
       )}
     </Section>
@@ -1331,15 +1415,15 @@ function DeliverySection({ view }: { view: OrderView }) {
   );
 }
 
-function PackagesSection({ view, actions }: { view: OrderView; actions: Actions }) {
+/** guided: os botões de registar e de fechar já estão no cartão «A seguir», por isso não se repetem aqui. */
+function PackagesSection({ view, actions, guided }: { view: OrderView; actions: Actions; guided: boolean }) {
   const list = view.packages!;
-  const canReceive = canReceivePackage(view);
-  const reception = receptionActions(view);
+  const canReceive = !guided && canReceivePackage(view);
+  const reception = { ...receptionActions(view), ...(guided ? { complete: false } : null) };
   const headerActions = canReceive || reception.complete || reception.reopen;
   return (
     <Section
       title="Pacotes"
-      description="Pacotes já recebidos e pesados no armazém."
       action={
         headerActions ? (
           <div className="flex flex-wrap gap-2">
@@ -1375,9 +1459,9 @@ function PackagesSection({ view, actions }: { view: OrderView; actions: Actions 
             <article key={pkg.id} className="rounded-2xl border border-[var(--color-border)] p-4">
               <div className="flex flex-wrap items-center gap-2">
                 <p className="font-semibold text-[var(--color-text-primary)]">Pacote #{pkg.packageNo}</p>
-                {pkg.physicalStatus ? <WeightPill group="physical" code={pkg.physicalStatus} /> : null}
+                {pkg.physicalStatus === "VOIDED" ? <WeightPill group="physical" code={pkg.physicalStatus} /> : null}
                 {pkg.billingStatus ? <WeightPill group="billing" code={pkg.billingStatus} /> : null}
-                {pkg.pickupStatus ? <WeightPill group="pickup" code={pkg.pickupStatus} /> : null}
+                {pkg.pickupStatus === "PICKED_UP" ? <WeightPill group="pickup" code={pkg.pickupStatus} /> : null}
                 {pkg.readyForPickup ? <StatusPill status={null} label="Pronto a levantar" tone="success" /> : null}
                 {pkg.correctionPending ? <StatusPill status={null} label="Correcção pendente" tone="warning" /> : null}
               </div>
@@ -1393,7 +1477,7 @@ function PackagesSection({ view, actions }: { view: OrderView; actions: Actions 
               {pkg.photos ? (
                 <div className="mt-3 flex flex-wrap items-start gap-2">
                   <WeightFileButton target={{ kind: "scale", packageId: pkg.id }} label="Fotografia da balança" />
-                  {pkg.photos.map((photo) => (
+                  {(pkg.photos.length > 1 ? pkg.photos : []).map((photo) => (
                     <WeightFileButton
                       key={photo.id}
                       target={{ kind: "photo", photoId: photo.id }}
