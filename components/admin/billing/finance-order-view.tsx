@@ -16,7 +16,7 @@ import {
   smallButton,
   type ActionRequest,
 } from "@/components/admin/billing/ui";
-import { ActionError, AdminBanner, AdminSectionSkeleton, AdminStateCard } from "@/components/admin/feedback-state";
+import { ActionError, AdminBanner, AdminFeedbackDock, AdminSectionSkeleton, AdminStateCard } from "@/components/admin/feedback-state";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { adminApiFetch, getApiErrorMessage } from "@/lib/admin/api-client";
 import { getNormalizedRoles } from "@/lib/admin/roles";
@@ -517,7 +517,7 @@ export function FinanceOrderView({ orderId }: { orderId: string }) {
         </div>
       </div>
 
-      {notice ? <AdminBanner message={notice} tone="success" /> : null}
+      <AdminFeedbackDock feedback={notice ? { tone: "success", message: notice } : null} onClose={() => setNotice("")} />
       {data.errors.map((message) => <AdminBanner key={message} message={`Parte da ficha não carregou: ${message}`} tone="error" />)}
       <ActionError message={inlineError} />
 

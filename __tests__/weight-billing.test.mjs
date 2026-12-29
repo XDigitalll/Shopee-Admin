@@ -810,7 +810,7 @@ test("fase 3.3: no painel o cliente nunca indica valores (so pacotes) e a recusa
   assert.match(view, /billingWrite<WeightChargeResult>\(weightChargesPath\(view\.orderId\), "POST", body\)/);
   assert.match(view, /billingWrite<WeightRequestResult>\(weightChargeRequestPath\(view\.orderId\), "POST", \{ packageIds \}\)/);
   assert.match(view, /onDone\(requestOutcomeMessage\(result\), result\.status === "REJECTED"\)/);
-  assert.match(view, /tone=\{notice\.failed \? "error" : "success"\}/);
+  assert.match(view, /tone: notice\.failed \? "error" : "success"/);
   assert.doesNotMatch(view, /amountMzn: values|totalAmountMzn: values/);
 });
 

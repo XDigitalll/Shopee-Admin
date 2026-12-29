@@ -12,6 +12,7 @@ import type {
   CreateProductPayload,
   ImageLibraryItem,
 } from "@/lib/admin/types";
+import { AdminFeedbackDock } from "@/components/admin/feedback-state";
 import { ImagePickerModal } from "@/components/admin/image-picker-modal";
 import { AttentionDot } from "@/components/admin/attention-dot";
 import { isLowStockQuantity, isLowStockVariant, LOW_STOCK_THRESHOLD } from "@/lib/admin/stock-alerts";
@@ -1643,17 +1644,10 @@ export function ProductFormView({ productId }: ProductFormViewProps) {
 
   return (
     <div className="mx-auto max-w-[1320px]">
-      {draftToast && (
-        <div
-          className="mb-4 rounded-2xl px-4 py-3 text-sm font-medium"
-          style={{
-            background: draftToast.type === "ok" ? "#D1FAE5" : "#FEE2E2",
-            color: draftToast.type === "ok" ? "#065F46" : "#991B1B",
-          }}
-        >
-          {draftToast.msg}
-        </div>
-      )}
+      <AdminFeedbackDock
+        feedback={draftToast ? { tone: draftToast.type === "ok" ? "success" : "error", message: draftToast.msg } : null}
+        onClose={() => setDraftToast(null)}
+      />
       <div className="mb-5 rounded-[28px] border border-[rgba(232,67,26,0.16)] bg-[linear-gradient(135deg,rgba(255,240,236,0.96),rgba(255,255,255,0.78))] p-5 shadow-[0_24px_60px_rgba(232,67,26,0.08)]">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
           <div className="max-w-3xl">

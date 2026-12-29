@@ -13,6 +13,7 @@
   --color-danger: #e8431a;
   --color-danger-soft: #ff8066;
   --color-success: #15803d;
+  --color-success-text: #166534;
   --shadow-card: 0 2px 16px rgba(15, 23, 42, 0.06);
   --admin-page-padding-x: clamp(1rem, 2.4vw, 2rem);
   --admin-page-padding-y: clamp(1rem, 2vw, 1.5rem);
@@ -37,6 +38,7 @@
     --color-text-secondary: #9fb0c9;
     --color-border: rgba(148, 163, 184, 0.12);
     --color-border-strong: rgba(148, 163, 184, 0.22);
+    --color-success-text: #86efac;
     --shadow-card: 0 18px 42px rgba(2, 6, 23, 0.4);
   }
 }

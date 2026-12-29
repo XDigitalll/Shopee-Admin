@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { AdminListLoadingOverlay } from "@/components/admin/feedback-state";
+import { AdminFeedbackDock, AdminListLoadingOverlay } from "@/components/admin/feedback-state";
 import { WhatsAppLink, WhatsAppPhone } from "@/components/admin/whatsapp-link";
 import { adminApiFetch } from "@/lib/admin/api-client";
 import { formatMoney } from "@/lib/admin/format";
@@ -695,11 +695,10 @@ export default function CustomersPage() {
       </section>
 
       {/* Feedback */}
-      {feedback && (
-        <div className={`rounded-[20px] border px-5 py-3.5 text-sm font-medium ${feedback.ok ? "border-[#BBF7D0] bg-[#F0FFF4] text-[#166534]" : "border-[rgba(232,67,26,0.2)] bg-[rgba(232,67,26,0.07)] text-[var(--color-danger)]"}`}>
-          {feedback.msg}
-        </div>
-      )}
+      <AdminFeedbackDock
+        feedback={feedback ? { tone: feedback.ok ? "success" : "error", message: feedback.msg } : null}
+        onClose={() => setFeedback(null)}
+      />
 
       {/* Stats */}
       <StatsCards stats={stats} />

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Dispatch, ReactNode, SetStateAction, useEffect, useMemo, useState } from "react";
 
-import { AdminBanner, AdminListLoadingOverlay } from "@/components/admin/feedback-state";
+import { AdminBanner, AdminFeedbackDock, AdminListLoadingOverlay } from "@/components/admin/feedback-state";
 import { ApiError, adminApiFetch, getApiErrorMessage } from "@/lib/admin/api-client";
 import type { CatalogImage, CatalogPage, CatalogProduct, CatalogProductVariantDefinition, CatalogPromotion, CatalogTaxonomy } from "@/lib/admin/catalog-types";
 import type { QuoteOptionsResponse, ShippingRouteOption } from "@/lib/admin/types";
@@ -1991,7 +1991,7 @@ export function CatalogProductEditor({ productId, duplicateId }: { productId?: n
         </nav>
       </header>
 
-      {feedback ? <AdminBanner tone={feedback.tone} message={feedback.message} /> : null}
+      <AdminFeedbackDock feedback={feedback} onClose={() => setFeedback(null)} />
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_300px]">
         <CatalogProductForm
@@ -2359,7 +2359,7 @@ export function CatalogAdminView({ mode }: { mode: Mode }) {
         onCreate={openCreate}
       />
 
-      {feedback ? <AdminBanner tone={feedback.tone} message={feedback.message} /> : null}
+      <AdminFeedbackDock feedback={feedback} onClose={() => setFeedback(null)} />
 
       <div className="relative">
         {loading ? <AdminListLoadingOverlay visible title="A carregar catálogo" message="Estamos a buscar produtos, categorias, marcas e promoções." /> : null}

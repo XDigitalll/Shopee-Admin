@@ -13,7 +13,7 @@ import {
   primaryButton,
   type ActionRequest,
 } from "@/components/admin/billing/ui";
-import { AdminBanner } from "@/components/admin/feedback-state";
+import { AdminBanner, AdminFeedbackDock } from "@/components/admin/feedback-state";
 import { WeightBackLink, WeightLoadError, WeightLoading, text, useWeightResource } from "@/components/admin/weight/weight-common";
 import { WeightTierEditor, WeightTierTable } from "@/components/admin/weight/weight-tier-table";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
@@ -122,7 +122,7 @@ export function WeightRatesView() {
         </p>
       </header>
 
-      {notice ? <AdminBanner message={notice} tone="success" /> : null}
+      <AdminFeedbackDock feedback={notice ? { tone: "success", message: notice } : null} onClose={() => setNotice("")} />
       {loading && !data ? <WeightLoading message="A obter as tarifas." /> : null}
       {error && !data ? <WeightLoadError error={error} onRetry={reload} deniedMessage={DENIED} /> : null}
       {data ? <Body rates={data} now={fetchedAt ?? 0} onDefine={() => openDefine(data)} /> : null}
