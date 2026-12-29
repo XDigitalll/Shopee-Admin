@@ -471,6 +471,9 @@ test("modulo de peso: so as escritas aprovadas, sempre por billingWrite (chave d
     "billingWrite(weightMinimumPath(view.orderId)",
     "billingWrite(weightReceptionPath(view.orderId",
     "billingWrite(weightReceptionPath(view.orderId",
+    // «Chegaram todos»: fecha a pesagem e cria a cobrança no mesmo passo
+    "billingWrite(weightReceptionPath(view.orderId",
+    "billingWrite<WeightChargeResult>(weightChargesPath(view.orderId)",
     "billingWrite(weightRequestDecisionPath(request.id)",
     "billingWrite(weightVoidPackagePath(pkg.id)",
     "billingWrite<WeightChargeResult>(weightChargesPath(view.orderId)",

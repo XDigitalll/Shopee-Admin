@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import {
   ActionDialog,
@@ -16,13 +16,12 @@ import {
   type ActionRequest,
 } from "@/components/admin/billing/ui";
 import { AdminFeedbackDock } from "@/components/admin/feedback-state";
-import { WeightFileButton, WeightLoadError, WeightLoading, isAccessDenied, text, useWeightResource } from "@/components/admin/weight/weight-common";
+import { WeightLoadError, WeightLoading, isAccessDenied, text, useWeightResource } from "@/components/admin/weight/weight-common";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import type { Tone } from "@/lib/admin/billing";
 import { humanizeOrderStatus } from "@/lib/admin/format";
 import { canPerform } from "@/lib/admin/permissions";
 import {
-  activePackages,
   allowedOperation,
   formatKg,
   handoverChoiceLabel,
@@ -33,6 +32,7 @@ import {
   weightCloseWithoutWeighingPath,
   weightOrderPagePath,
   weightOrderPath,
+  weightTotals,
   weightWriteErrorMessage,
   type HandoverStep,
   type HandoverStepState,
@@ -46,6 +46,9 @@ const STEP_STATE: Record<HandoverStepState, { label: string; tone: Tone }> = {
   waiting: { label: "À espera do cliente", tone: "info" },
   blocked: { label: "Ainda não", tone: "neutral" },
 };
+
+/** Botões que só existem na página do peso; no detalhe da encomenda aparece uma ligação para lá. */
+export type WeighingActions = { receive?: () => void; finish?: () => void; charge?: () => void };
 
 const stepButton = `${primaryButton} min-h-11 px-4 text-sm`;
 const stepLink = `${smallButton} inline-flex min-h-11 items-center`;
@@ -112,10 +115,10 @@ function exceptionalCloseRequest(view: WeightOrderView, onDone: () => void): Act
 }
 
 /**
- * Fase 3.14 — da chegada à sede até à entrega ou ao levantamento, em cinco passos separados. Aparece na página do peso e
+ * Fase 3.14 — da chegada à sede até à entrega ou ao levantamento, em passos separados, com um só «a seguir». Aparece na página do peso e
  * no detalhe da encomenda. Nada avança sozinho e a escolha é sempre do cliente.
  */
-export function WeightHandoverPanel({ view, onChanged, onReceive }: { view: WeightOrderView; onChanged: () => void; onReceive?: () => void }) {
+export function WeightHandoverPanel({ view, onChanged, weighing }: { view: WeightOrderView; onChanged: () => void; weighing?: WeighingActions }) {
   const { profile } = useAdminAuth();
   const [dialog, setDialog] = useState<ActionRequest | null>(null);
   const [message, setMessage] = useState("");
@@ -143,7 +146,19 @@ export function WeightHandoverPanel({ view, onChanged, onReceive }: { view: Weig
   const canNotify = Boolean(allowedOperation(view, "NOTIFY_ARRIVAL")) && Boolean(summary);
   const canAdvance = canPerform(profile, ["ORDER_MANAGER", "ADMIN", "SUPER_ADMIN"]);
   const stateOf = (key: HandoverStep["key"]) => steps.find((step) => step.key === key)!.state;
-  const photographed = activePackages(view).filter((pkg) => (pkg.photos ?? []).length > 0);
+  const totals = weightTotals(view);
+  // O que a equipa tem de fazer vem antes do que só depende do cliente.
+  const next = steps.find((step) => step.state === "todo") ?? steps.find((step) => step.state === "waiting") ?? null;
+  const problem = next ? null : steps.find((step) => step.state === "blocked") ?? null;
+  const paymentText = handover.paymentSettled
+    ? "Pago ou dispensado"
+    : totals.count === 0
+      ? "Falta pesar"
+      : summary?.proofUnderReview
+        ? "Comprovativo em análise"
+        : totals.unbilledCount > 0
+          ? "Falta criar a cobrança"
+          : "À espera do pagamento";
 
   function open(request: ActionRequest) {
     setMessage("");
@@ -152,10 +167,26 @@ export function WeightHandoverPanel({ view, onChanged, onReceive }: { view: Weig
 
   function stepAction(step: HandoverStep) {
     if (step.key === "weigh" && step.state === "todo") {
-      return onReceive ? (
-        <button type="button" className={stepButton} onClick={onReceive}>Registar pesagem</button>
+      if (!weighing) return <Link className={stepLink} href={`${page}#pacotes`}>Abrir a pesagem</Link>;
+      return (
+        <>
+          {weighing.finish ? <button type="button" className={stepButton} onClick={weighing.finish}>Sim, chegaram todos</button> : null}
+          {weighing.receive ? (
+            <button type="button" className={weighing.finish ? stepLink : stepButton} onClick={weighing.receive}>
+              {totals.count > 0 ? "Registar outro pacote" : "Registar pesagem"}
+            </button>
+          ) : null}
+        </>
+      );
+    }
+    if (step.key === "charge" && step.state === "todo") {
+      if (!weighing) return <Link className={stepLink} href={page}>Abrir a cobrança por peso</Link>;
+      return weighing.charge ? (
+        <button type="button" className={stepButton} onClick={weighing.charge}>
+          {totals.toChargeMzn ? `Cobrar ${money(totals.toChargeMzn)}` : "Criar cobrança"}
+        </button>
       ) : (
-        <Link className={stepLink} href={`${page}#pacotes`}>Abrir pacotes e pesagem</Link>
+        <p className="text-sm text-[var(--color-text-secondary)]">As Finanças criam a cobrança.</p>
       );
     }
     if (step.key === "notify" && step.state === "todo" && canNotify) {
@@ -169,12 +200,9 @@ export function WeightHandoverPanel({ view, onChanged, onReceive }: { view: Weig
             ))
           }
         >
-          Notificar cliente
+          Avisar o cliente
         </button>
       );
-    }
-    if (step.key === "notify" && step.state === "blocked" && handover!.weighingComplete) {
-      return <Link className={stepLink} href={`${page}#cobrancas`}>Ver cobranças</Link>;
     }
     if (step.key === "payment" && (step.state === "todo" || step.state === "waiting")) {
       return <Link className={stepLink} href={`${page}#cobrancas`}>Ver cobranças e pagamentos</Link>;
@@ -190,74 +218,68 @@ export function WeightHandoverPanel({ view, onChanged, onReceive }: { view: Weig
   }
 
   return (
-    <Section title="Da chegada à entrega" description="Cinco passos separados. Chegar à sede não marca a encomenda como pronta.">
+    <Section title="Peso e valor" description={orderStatus ? `Encomenda: ${humanizeOrderStatus(orderStatus).toLowerCase()}.` : undefined}>
       <AdminFeedbackDock feedback={message ? { tone: "success", message } : null} onClose={() => setMessage("")} />
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Fact label="Encomenda">{orderStatus ? humanizeOrderStatus(orderStatus) : "--"}</Fact>
-        <Fact label="Recepção">{view.allPackagesReceivedAt ? "Encerrada" : view.packageCount ? "Aberta" : "Por iniciar"}</Fact>
-        <Fact label="Pesagem">{handover.weighingComplete ? "Concluída" : "Por concluir"}</Fact>
-        <Fact label="Peso total">{summary ? formatKg(summary.totalWeightKg) : view.totalWeightKg !== null ? formatKg(view.totalWeightKg) : "--"}</Fact>
-        {summary ? <Fact label="Valor do transporte">{money(summary.totalAmountMzn)}</Fact> : null}
-        <Fact label="Pagamento">
-          {handover.paymentSettled ? "Pago ou dispensado" : summary?.proofUnderReview ? "Comprovativo em análise" : summary ? `Por pagar: ${money(summary.toPayMzn)}` : "Por pagar"}
-        </Fact>
-        {summary ? <Fact label="Aviso ao cliente">{notice ? (notice.upToDate ? "Enviado" : "Desactualizado") : "Por enviar"}</Fact> : null}
-        <Fact label="Modalidade">{handoverChoiceLabel(handover.choice)}</Fact>
-      </div>
+      <dl className="grid gap-3 sm:grid-cols-3">
+        <BigFact label={totals.count === 1 ? "Peso · 1 pacote" : `Peso · ${totals.count} pacotes`}>{totals.count > 0 ? formatKg(totals.weightKg) : "--"}</BigFact>
+        {totals.totalMzn !== null ? <BigFact label="Valor do peso">{totals.count > 0 ? money(totals.totalMzn) : "--"}</BigFact> : null}
+        <BigFact label="Pagamento" small>{paymentText}</BigFact>
+      </dl>
 
-      {photographed.length > 0 ? (
-        <div className="mt-4 flex flex-wrap items-start gap-2">
-          {photographed.map((pkg) => (
-            <WeightFileButton key={pkg.id} target={{ kind: "scale", packageId: pkg.id }} label={`Balança · volume ${pkg.packageNo}`} />
-          ))}
+      {next ? (
+        <div className="mt-4 rounded-2xl border-2 border-[var(--color-danger)] p-4" aria-current="step">
+          <p className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--color-danger)]">
+            {next.state === "waiting" ? "À espera do cliente" : "A seguir"}
+          </p>
+          <h3 className="mt-1 font-[family-name:var(--font-sora)] text-lg font-semibold text-[var(--color-text-primary)]">{next.title}</h3>
+          <p className="mt-1 text-sm text-[var(--color-text-secondary)]">{next.detail}</p>
+          <div className="mt-3 flex flex-wrap items-center gap-2 empty:hidden">{stepAction(next)}</div>
         </div>
+      ) : problem ? (
+        <p className="mt-4 rounded-2xl bg-[var(--color-background-tertiary)] px-4 py-3 text-sm text-[var(--color-text-secondary)]">
+          <strong className="text-[var(--color-text-primary)]">{problem.title}:</strong> {problem.detail}
+        </p>
       ) : null}
 
-      <ol className="mt-5 space-y-3">
+      <ol className="mt-4 divide-y divide-[var(--color-border)]">
         {steps.map((step, index) => (
-          <li key={step.key} className="rounded-2xl border border-[var(--color-border)] p-3 sm:p-4" aria-current={step.state === "todo" ? "step" : undefined}>
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex min-w-0 gap-3">
-                <span aria-hidden="true" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--color-background-tertiary)] text-sm font-semibold text-[var(--color-text-primary)]">
-                  {index + 1}
-                </span>
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">{step.title}</h3>
-                    <StatusPill status={step.state} label={STEP_STATE[step.state].label} tone={STEP_STATE[step.state].tone} />
-                  </div>
-                  <p className="mt-1 text-sm text-[var(--color-text-secondary)]">{step.detail}</p>
-                  {step.key === "choice" && handover.chosenAt ? (
-                    <p className="mt-1 text-xs text-[var(--color-text-secondary)]">Escolhido em {dateTime(handover.chosenAt)}</p>
-                  ) : null}
-                </div>
-              </div>
-              {stepAction(step)}
-            </div>
-            {step.key === "notify" && notice ? (
-              <div className="mt-3 border-t border-[var(--color-border)] pt-3 text-sm">
-                <p className="text-[var(--color-text-secondary)]">
-                  Último aviso em {dateTime(notice.notifiedAt)} por {text(notice.notifiedBy)}
-                </p>
-                {notice.deliveries.length > 0 ? (
-                  <ul className="mt-2 space-y-2">
-                    {notice.deliveries.map((delivery, position) => (
-                      <li key={`${delivery.channel}-${position}`} className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold">{noticeChannelLabel(delivery.channel)}</span>
-                        <span className="break-all text-[var(--color-text-secondary)]">{text(delivery.recipientMasked)}</span>
-                        <StatusPill status={delivery.status} label={noticeStatus(delivery.status).label} tone={noticeStatus(delivery.status).tone} />
-                        <span className="text-xs text-[var(--color-text-secondary)]">{dateTime(delivery.sentAt ?? delivery.createdAt)}</span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="mt-1 text-[var(--color-text-secondary)]">Ainda não há envios registados por canal.</p>
-                )}
-              </div>
-            ) : null}
+          <li key={step.key} className="flex items-center gap-3 py-2.5">
+            <span
+              aria-hidden="true"
+              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${step.state === "done" ? "bg-emerald-600 text-white" : "bg-[var(--color-background-tertiary)] text-[var(--color-text-primary)]"}`}
+            >
+              {step.state === "done" ? "✓" : index + 1}
+            </span>
+            <span className={`min-w-0 flex-1 text-sm ${step.state === "blocked" ? "text-[var(--color-text-secondary)]" : "font-semibold text-[var(--color-text-primary)]"}`}>
+              {step.title}
+              {step.key === "choice" && handover.choice ? <span className="font-normal text-[var(--color-text-secondary)]"> · {handoverChoiceLabel(handover.choice)}</span> : null}
+            </span>
+            {step.state === "blocked" ? null : <StatusPill status={step.state} label={STEP_STATE[step.state].label} tone={STEP_STATE[step.state].tone} />}
           </li>
         ))}
       </ol>
+
+      {notice ? (
+        <details className="mt-3 text-sm">
+          <summary className="cursor-pointer py-1 text-[var(--color-text-secondary)]">
+            Último aviso ao cliente: {dateTime(notice.notifiedAt)} por {text(notice.notifiedBy)}
+          </summary>
+          {notice.deliveries.length > 0 ? (
+            <ul className="mt-2 space-y-2">
+              {notice.deliveries.map((delivery, position) => (
+                <li key={`${delivery.channel}-${position}`} className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold">{noticeChannelLabel(delivery.channel)}</span>
+                  <span className="break-all text-[var(--color-text-secondary)]">{text(delivery.recipientMasked)}</span>
+                  <StatusPill status={delivery.status} label={noticeStatus(delivery.status).label} tone={noticeStatus(delivery.status).tone} />
+                  <span className="text-xs text-[var(--color-text-secondary)]">{dateTime(delivery.sentAt ?? delivery.createdAt)}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-1 text-[var(--color-text-secondary)]">Ainda não há envios registados por canal.</p>
+          )}
+        </details>
+      ) : null}
       {stateOf("advance") === "todo" && !canAdvance ? (
         <p className="mt-3 text-xs text-[var(--color-text-secondary)]">Quem avança a encomenda é a gestão de encomendas.</p>
       ) : null}
@@ -287,6 +309,15 @@ export function WeightHandoverPanel({ view, onChanged, onReceive }: { view: Weig
         }}
       />
     </Section>
+  );
+}
+
+function BigFact({ label, small = false, children }: { label: string; small?: boolean; children: ReactNode }) {
+  return (
+    <div className="min-w-0 rounded-2xl bg-[var(--color-background-tertiary)] p-4">
+      <dt className="text-xs font-semibold text-[var(--color-text-secondary)]">{label}</dt>
+      <dd className={`mt-1 break-words font-[family-name:var(--font-sora)] font-semibold text-[var(--color-text-primary)] ${small ? "text-base" : "text-2xl"}`}>{children}</dd>
+    </div>
   );
 }
 

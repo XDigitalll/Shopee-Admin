@@ -10,8 +10,8 @@ import { shrinkPhoto } from "@/lib/admin/shrink-photo";
 
 const TONE_CLASSES: Record<Tone, string> = {
   neutral: "bg-[var(--color-background-tertiary)] text-[var(--color-text-secondary)]",
-  info: "bg-[rgba(37,99,235,0.1)] text-[#1D4ED8]",
-  success: "bg-[rgba(21,128,61,0.1)] text-[#166534]",
+  info: "bg-[#DBEAFE] text-[#1D4ED8]",
+  success: "bg-[#DCFCE7] text-[#166534]",
   warning: "bg-[#FFF0E6] text-[#C2410C]",
   danger: "bg-[rgba(232,67,26,0.12)] text-[var(--color-danger)]",
 };

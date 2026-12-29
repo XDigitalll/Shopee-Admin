@@ -1689,7 +1689,7 @@ export function handoverChoiceLabel(choice: HandoverChoice | null | undefined) {
   return "Por escolher";
 }
 
-export type HandoverStepKey = "weigh" | "notify" | "choice" | "payment" | "advance";
+export type HandoverStepKey = "weigh" | "charge" | "notify" | "choice" | "payment" | "advance";
 /** done = feito; todo = é a vez da equipa; waiting = à espera do cliente; blocked = falta um passo anterior. */
 export type HandoverStepState = "done" | "todo" | "waiting" | "blocked";
 export type HandoverStep = { key: HandoverStepKey; title: string; state: HandoverStepState; detail: string };
@@ -1700,8 +1700,30 @@ function capitalize(value: string) {
 
 const BEFORE_ARRIVAL = new Set(["CREATED", "UNDER_REVIEW", "QUOTED", "APPROVED", "PENDING_PAYMENT", "PAID", "TO_PURCHASE", "PURCHASED", "ORDERED", "IN_TRANSIT"]);
 
-/** Os cinco passos, pela ordem em que acontecem. Vazio quando o cargo não os pode ver. */
-export function handoverSteps(view: Pick<WeightOrderView, "handover" | "exceptionalClose" | "delivery" | "packageCount" | "orderCancelled">): HandoverStep[] {
+/**
+ * Peso e dinheiro da encomenda, para mostrar logo depois da primeira pesagem. O valor soma o que já está em cobranças com
+ * o que ainda falta cobrar (pacotes e acerto do mínimo), todos calculados pelo backend. Null = o cargo não vê os valores.
+ */
+export function weightTotals(view: Pick<WeightOrderView, "handover" | "packages" | "charges" | "minimum" | "totalWeightKg">) {
+  const cents = (value: Money) => Math.round(Number(value ?? 0) * 100);
+  const packages = activePackages(view);
+  const unbilled = packages.filter((pkg) => pkg.billingStatus === "UNBILLED");
+  const summary = view.handover?.summary;
+  const charges = view.charges?.filter((charge) => charge.status !== "CANCELLED");
+  const known = Boolean(summary || charges) && packages.every((pkg) => pkg.amountMzn !== null);
+  const charged = summary ? cents(summary.totalAmountMzn) : (charges ?? []).reduce((sum, charge) => sum + cents(charge.totalAmountMzn), 0);
+  const toCharge = unbilled.reduce((sum, pkg) => sum + cents(pkg.amountMzn), 0) + Math.round(topUpDue(view) * 100);
+  return {
+    count: packages.length,
+    weightKg: summary?.totalWeightKg ?? view.totalWeightKg,
+    unbilledCount: unbilled.length,
+    toChargeMzn: known ? toCharge / 100 : null,
+    totalMzn: known ? (charged + toCharge) / 100 : null,
+  };
+}
+
+/** Os seis passos, pela ordem em que acontecem. Vazio quando o cargo não os pode ver. */
+export function handoverSteps(view: Pick<WeightOrderView, "handover" | "exceptionalClose" | "delivery" | "packageCount" | "orderCancelled"> & Partial<Pick<WeightOrderView, "packages" | "minimum" | "waivers" | "allPackagesReceivedAt">>): HandoverStep[] {
   const handover = view.handover;
   if (!handover || view.orderCancelled || view.exceptionalClose?.closedAt) return [];
   const status = view.delivery?.orderStatus ?? null;
@@ -1714,21 +1736,39 @@ export function handoverSteps(view: Pick<WeightOrderView, "handover" | "exceptio
 
   const weigh: HandoverStep = {
     key: "weigh",
-    title: "Registar pesagem",
+    title: packages > 0 && !handover.weighingComplete && !view.allPackagesReceivedAt ? "Fechar a pesagem" : "Pesar",
     ...(handover.weighingComplete
-      ? { state: "done", detail: "Todos os volumes pesados e a recepção encerrada." }
+      ? { state: "done", detail: "Todos os pacotes estão pesados." }
       : early
         ? { state: "blocked", detail: "Começa quando a encomenda chegar à sede." }
         : {
             state: "todo",
-            detail: packages > 0
-              ? `${packages} volume(s) registado(s). Encerre a recepção quando estiverem todos.`
-              : "Registe o peso e a fotografia da balança de cada volume.",
+            detail: view.allPackagesReceivedAt
+              ? "Há uma correcção de peso à espera das Finanças."
+              : packages > 0
+              ? `${packages === 1 ? "1 pacote pesado" : `${packages} pacotes pesados`}. Já chegaram todos os desta encomenda?`
+              : "Pese cada caixa ou saco (não cada peça) e fotografe a balança.",
           }),
+  };
+  const unbilled = activePackages({ packages: view.packages ?? null }).filter((pkg) => pkg.billingStatus === "UNBILLED");
+  const chargeable = chargeablePackages({ packages: view.packages ?? null, waivers: view.waivers ?? null });
+  const missingTopUp = topUpDue({ minimum: view.minimum ?? null }) > 0;
+  const charge: HandoverStep = {
+    key: "charge",
+    title: "Criar cobrança",
+    ...(advanced
+      ? { state: "done", detail: "A encomenda já avançou." }
+      : !handover.weighingComplete
+        ? { state: "blocked", detail: "Primeiro feche a pesagem." }
+        : chargeable.length > 0 || missingTopUp
+          ? { state: "todo", detail: "O cliente só pode pagar e escolher a entrega depois de a cobrança existir." }
+          : unbilled.length > 0
+            ? { state: "blocked", detail: "Há um pedido de dispensa à espera das Finanças." }
+            : { state: "done", detail: "O valor está cobrado." }),
   };
   const notify: HandoverStep = {
     key: "notify",
-    title: "Notificar cliente",
+    title: "Avisar o cliente",
     ...(notice?.upToDate
       ? { state: "done", detail: "O cliente foi avisado com o peso e o valor actuais." }
       : advanced
@@ -1739,7 +1779,7 @@ export function handoverSteps(view: Pick<WeightOrderView, "handover" | "exceptio
   };
   const choice: HandoverStep = {
     key: "choice",
-    title: "Consultar escolha do cliente",
+    title: "Cliente escolhe entrega ou levantamento",
     ...(handover.choice
       ? { state: "done", detail: `O cliente escolheu: ${handoverChoiceLabel(handover.choice).toLowerCase()}.` }
       : handover.choiceProblem
@@ -1748,7 +1788,7 @@ export function handoverSteps(view: Pick<WeightOrderView, "handover" | "exceptio
   };
   const payment: HandoverStep = {
     key: "payment",
-    title: "Confirmar pagamento",
+    title: "Pagamento do peso",
     ...(handover.paymentSettled
       ? { state: "done", detail: "O peso está pago ou dispensado." }
       : summary?.proofUnderReview
@@ -1766,7 +1806,7 @@ export function handoverSteps(view: Pick<WeightOrderView, "handover" | "exceptio
         ? { state: "todo", detail: handover.choice === "STORE_PICKUP" ? "Pode ficar pronta para levantamento." : "Pode ficar pronta para entrega." }
         : { state: "blocked", detail: capitalize(handover.advanceProblem ?? "Só depois de a encomenda chegar à sede.") }),
   };
-  return [weigh, notify, choice, payment, advance];
+  return [weigh, charge, notify, choice, payment, advance];
 }
 
 const NOTICE_CHANNELS: Record<string, string> = { EMAIL: "Email", WHATSAPP: "WhatsApp", TELEGRAM: "Telegram", IN_APP: "Conta do cliente" };
