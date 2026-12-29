@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { fetchBackend, forwardXsrfCookie, jsonError, jsonErrorPayload, parseBackendJson, relayAuthFailure } from "@/app/api/admin/_utils";
-import { isWeightFileBackendPath, resolveWeightBackendPath, weightFileType, type WeightProxyMethod } from "@/lib/admin/weight-proxy";
+import { privateFileResponse } from "@/app/api/admin/_private-file";
+import { isWeightFileBackendPath, resolveWeightBackendPath, type WeightProxyMethod } from "@/lib/admin/weight-proxy";
 
 type RouteContext = { params: Promise<{ path: string[] }> };
 
@@ -39,7 +40,7 @@ async function proxy(request: NextRequest, context: RouteContext, method: Weight
 
   await relayAuthFailure(backendResponse);
   if (isFile && backendResponse.ok) {
-    return fileResponse(backendResponse);
+    return privateFileResponse(backendResponse);
   }
   const payload = await parseBackendJson<unknown>(backendResponse);
   if (!backendResponse.ok) {
@@ -53,32 +54,6 @@ async function proxy(request: NextRequest, context: RouteContext, method: Weight
   const response = NextResponse.json(payload, { status: backendResponse.status });
   // Dados financeiros: nunca em cache.
   response.headers.set("Cache-Control", "no-store");
-  forwardXsrfCookie(backendResponse, response);
-  return response;
-}
-
-/**
- * Ficheiro privado: os bytes seguem em stream (sem os carregar em memória). Só os tipos da lista fechada; nunca em
- * cache; o navegador não pode interpretar o ficheiro como outro tipo nem executar nada nele.
- */
-function fileResponse(backendResponse: Response) {
-  const type = weightFileType(backendResponse.headers.get("content-type"));
-  if (!type || !backendResponse.body) {
-    void backendResponse.body?.cancel();
-    return jsonError("O ficheiro nao pode ser mostrado.", 502);
-  }
-  const headers = new Headers({
-    "Content-Type": type,
-    "Cache-Control": "private, no-store, max-age=0",
-    "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "default-src 'none'; sandbox",
-    "Cross-Origin-Resource-Policy": "same-origin",
-  });
-  const length = backendResponse.headers.get("content-length");
-  if (length && /^\d+$/.test(length)) headers.set("Content-Length", length);
-  const disposition = backendResponse.headers.get("content-disposition");
-  if (disposition && /^inline; filename="[a-z0-9.-]+"$/.test(disposition)) headers.set("Content-Disposition", disposition);
-  const response = new NextResponse(backendResponse.body, { status: 200, headers });
   forwardXsrfCookie(backendResponse, response);
   return response;
 }

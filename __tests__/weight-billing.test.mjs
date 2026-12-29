@@ -386,7 +386,8 @@ test("ficheiros privados (Fase 3.0): bytes em stream pelo BFF, tipos fechados, s
   for (const bad of ["text/html", "image/svg+xml", "application/octet-stream", "", null, undefined]) {
     assert.equal(weightFileType(bad), null, String(bad));
   }
-  const route = read("app/api/admin/weight/[...path]/route.ts");
+  assert.match(read("app/api/admin/weight/[...path]/route.ts"), /isFile && backendResponse\.ok[\s\S]{0,40}privateFileResponse\(/);
+  const route = read("app/api/admin/_private-file.ts");
   assert.match(route, /new NextResponse\(backendResponse\.body, \{ status: 200, headers \}\)/, "stream, sem carregar em memoria");
   assert.match(route, /"X-Content-Type-Options": "nosniff"/);
   assert.match(route, /"Cache-Control": "private, no-store, max-age=0"/);
