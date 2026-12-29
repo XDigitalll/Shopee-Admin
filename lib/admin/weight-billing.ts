@@ -1571,6 +1571,33 @@ export function rateTiers(rate: { tiers?: WeightTier[] | null; ratePerKg: number
   return rate.tiers?.length ? rate.tiers : [{ upToKg: null, ratePerKg: rate.ratePerKg }];
 }
 
+/** Decimal exacto → inteiro com `scale` casas (ex.: 1.25 kg, 3 → 1250n). Null se tiver mais casas ou não for número. */
+function scaledInteger(value: number | string | null | undefined, scale: number) {
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(String(value ?? "").trim());
+  if (!match) return null;
+  const decimals = (match[2] ?? "").replace(/0+$/, "");
+  return decimals.length > scale ? null : BigInt(match[1] + decimals.padEnd(scale, "0"));
+}
+
+/**
+ * Previsão do valor de um pacote, com a regra do backend (WeightRateTier.rateFor e WeightMath.packageAmount): todo o peso
+ * paga o preço do primeiro escalão em que cabe (limite incluído) e só o dinheiro arredonda, ao centavo, meio para cima.
+ */
+export function estimatePackageAmount(rate: { tiers?: WeightTier[] | null; ratePerKg: number | string | null }, weightKg: string) {
+  const grams = scaledInteger(weightKg, 3);
+  if (!grams) return null;
+  const tiers = rateTiers(rate);
+  const tierIndex = tiers.findIndex((tier) => {
+    if (tier.upToKg === null || tier.upToKg === "") return true;
+    const limit = scaledInteger(tier.upToKg, 3);
+    return limit !== null && grams <= limit;
+  });
+  const cents = tierIndex < 0 ? null : scaledInteger(tiers[tierIndex].ratePerKg, 2);
+  if (cents === null) return null;
+  const digits = ((grams * cents + BigInt(500)) / BigInt(1000)).toString().padStart(3, "0");
+  return { tierIndex, ratePerKg: tiers[tierIndex].ratePerKg, amountMzn: `${digits.slice(0, -2)}.${digits.slice(-2)}` };
+}
+
 const inputText = (value: number | string | null) => (value === null || value === "" ? "" : String(Number(value)).replace(".", ","));
 
 /** Começa com a tabela em vigor, para se editar; sem tarifa, três linhas vazias. */

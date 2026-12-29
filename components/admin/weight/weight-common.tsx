@@ -169,7 +169,7 @@ function WeightFileViewer({ file, title, onClose }: { file: OpenedFile; title: s
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-[rgba(15,23,42,0.72)] px-3 py-4 sm:px-6 sm:py-6"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-[rgba(15,23,42,0.72)] px-3 py-4 sm:px-6 sm:py-6 backdrop-blur-sm"
       onClick={onClose}
     >
       <div

@@ -26,6 +26,7 @@ import {
   text,
   useWeightResource,
 } from "@/components/admin/weight/weight-common";
+import { WeightPackageEstimate } from "@/components/admin/weight/weight-package-estimate";
 import { WeightHandoverPanel } from "@/components/admin/weight/weight-handover-panel";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { humanizeOrderStatus } from "@/lib/admin/format";
@@ -151,17 +152,26 @@ function packages(numbers: Array<number | null>) {
  * funcionário são sempre os do servidor. A chave de idempotência fica estável para os mesmos dados (billingWrite), por isso
  * um segundo clique ou uma repetição depois de falha de rede nunca cria um segundo pacote.
  */
-function receivePackageRequest(orderId: number, onReceived: (result: WeightPackageReceived) => void): ActionRequest {
+function receivePackageRequest(view: OrderView, onReceived: (result: WeightPackageReceived) => void): ActionRequest {
   return {
     title: "Registar próximo pacote",
-    message:
-      "Pese o pacote, fotografe o visor da balança e registe. A data e o funcionário são registados automaticamente pelo sistema.",
+    message: `Encomenda ${view.orderCode ?? `#${view.orderId}`}. Escreva o peso, junte a fotografia da balança e registe.`,
     confirmLabel: "Registar pacote",
     fields: [
-      { name: "weightKg", label: "Peso (kg)", required: true, inputMode: "decimal", maxLength: 14, hint: "Ex.: 1,250 — no máximo 3 casas decimais." },
+      {
+        name: "weightKg",
+        label: "Peso do pacote",
+        required: true,
+        inputMode: "decimal",
+        maxLength: 14,
+        unit: "kg",
+        autoFocus: true,
+        hint: "Ex.: 1,250 — no máximo 3 casas decimais.",
+        after: (weight) => <WeightPackageEstimate weight={weight} minimum={view.minimum} />,
+      },
       { name: "scalePhoto", label: "Fotografia da balança", kind: "file", required: true, accept: SCALE_PHOTO_ACCEPT, hint: "JPG, PNG ou WebP, até 10 MB." },
-      { name: "trackingCode", label: "Código de rastreio", maxLength: PACKAGE_TEXT_MAX, hint: "Opcional." },
-      { name: "carrier", label: "Transportadora", maxLength: PACKAGE_TEXT_MAX, hint: "Opcional." },
+      { name: "trackingCode", label: "Código de rastreio", maxLength: PACKAGE_TEXT_MAX, secondary: true },
+      { name: "carrier", label: "Transportadora", maxLength: PACKAGE_TEXT_MAX, secondary: true },
     ],
     submit: async (values, files) => {
       const weightKg = parseWeightKgInput(values.weightKg ?? "");
@@ -180,7 +190,7 @@ function receivePackageRequest(orderId: number, onReceived: (result: WeightPacka
       if (tracking.value) form.append("trackingCode", tracking.value);
       if (carrier.value) form.append("carrier", carrier.value);
       try {
-        onReceived(await billingWrite<WeightPackageReceived>(weightReceivePackagePath(orderId), "POST", form));
+        onReceived(await billingWrite<WeightPackageReceived>(weightReceivePackagePath(view.orderId), "POST", form));
       } catch (failure) {
         throw new Error(receivePackageErrorMessage(failure));
       }
@@ -200,7 +210,7 @@ function correctWeightRequest(pkg: WeightPackageView, onDone: (result: WeightCor
       : "O novo peso aplica-se já, com a tarifa do pacote. Pese de novo e fotografe o visor da balança.",
     confirmLabel: paid ? "Pedir correcção" : "Corrigir peso",
     fields: [
-      { name: "weightKg", label: "Novo peso (kg)", required: true, inputMode: "decimal", maxLength: 14, hint: "Ex.: 1,250 — no máximo 3 casas decimais." },
+      { name: "weightKg", label: "Novo peso", required: true, inputMode: "decimal", maxLength: 14, unit: "kg", autoFocus: true, hint: "Ex.: 1,250 — no máximo 3 casas decimais." },
       { name: "photo", label: "Fotografia da nova pesagem", kind: "file", required: true, accept: SCALE_PHOTO_ACCEPT, hint: "JPG, PNG ou WebP, até 10 MB." },
       { name: "reason", label: "Motivo", kind: "textarea", required: true, hint: `Mínimo ${WEIGHT_REASON_MIN} caracteres.` },
     ],
@@ -1024,7 +1034,7 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
 
   function actionsFor(view: OrderView): Actions {
     return {
-      receive: () => open(receivePackageRequest(view.orderId, (result) => setNotice(`Pacote #${result.packageNo} registado.`))),
+      receive: () => open(receivePackageRequest(view, (result) => setNotice(`Pacote #${result.packageNo} registado.`))),
       correct: (pkg) =>
         open(
           correctWeightRequest(pkg, (result) =>

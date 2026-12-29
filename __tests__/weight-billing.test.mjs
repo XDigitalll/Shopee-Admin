@@ -76,6 +76,7 @@ import {
   parseOrderIdInput,
   parseWeightKgInput,
   rateTiming,
+  estimatePackageAmount,
   receivePackageErrorMessage,
   scalePhotoError,
   signedDifference,
@@ -473,7 +474,7 @@ test("modulo de peso: so as escritas aprovadas, sempre por billingWrite (chave d
     "billingWrite(weightVoidPackagePath(pkg.id)",
     "billingWrite<WeightChargeResult>(weightChargesPath(view.orderId)",
     "billingWrite<WeightCorrectionResult>(weightCorrectionPath(pkg.id)",
-    "billingWrite<WeightPackageReceived>(weightReceivePackagePath(orderId)",
+    "billingWrite<WeightPackageReceived>(weightReceivePackagePath(view.orderId)",
     "billingWrite<WeightRequestResult>(weightCancelRequestPath(charge.id)",
     "billingWrite<WeightRequestResult>(weightChargeRequestPath(view.orderId)",
     "billingWrite<WeightWaiverResult>(weightRequestWaiverPath(view.orderId)",
@@ -487,7 +488,7 @@ test("modulo de peso: so as escritas aprovadas, sempre por billingWrite (chave d
   ].sort());
   // A única escrita por variável: o caminho vem sempre de um dos dois construtores da fase 3.8.
   assert.match(view, /const path = \(refund \? weightSettlementRefundPath : weightSettlementExtraChargePath\)\(review\.id\);/);
-  assert.match(view, /billingWrite<WeightPackageReceived>\(weightReceivePackagePath\(orderId\), "POST", form\)/);
+  assert.match(view, /billingWrite<WeightPackageReceived>\(weightReceivePackagePath\(view\.orderId\), "POST", form\)/);
   // O codigo de levantamento e do cliente: o painel nunca o mostra.
   assert.doesNotMatch(read("components/admin/weight/weight-order-view.tsx"), /pickupCode/);
 });
@@ -1182,4 +1183,30 @@ test("fase 3.7: a pagina nunca mostra o codigo nem o documento completo", () => 
   assert.doesNotMatch(view, /recipientDocument/);
   // O código novo do Apoio ao Cliente não volta na resposta nem aparece na página.
   assert.match(view, /O novo código aparece apenas na conta do cliente/);
+});
+
+test("valor do pacote no registo: mesmo escalao e arredondamento do backend", () => {
+  const rate = { ratePerKg: 350, tiers: [{ upToKg: 1, ratePerKg: 350 }, { upToKg: "5.000", ratePerKg: "300.00" }, { upToKg: null, ratePerKg: 280 }] };
+  const amount = (kg, r = rate) => estimatePackageAmount(r, kg)?.amountMzn;
+  assert.equal(amount("0.5"), "175.00");
+  assert.equal(amount("1"), "350.00", "o limite pertence ao escalao");
+  assert.equal(amount("1.001"), "300.30", "acima do limite, todo o peso paga o preco seguinte");
+  assert.equal(amount("5"), "1500.00");
+  assert.equal(amount("5.001"), "1400.28");
+  assert.equal(estimatePackageAmount(rate, "1.2").tierIndex, 1);
+  // Meio centavo arredonda para cima, sem os erros dos numeros com virgula flutuante.
+  assert.equal(amount("0.001", { ratePerKg: "5.00" }), "0.01");
+  assert.equal(amount("0.001", { ratePerKg: "4.99" }), "0.00");
+  assert.equal(amount("1.005", { ratePerKg: "1.00" }), "1.01");
+  assert.equal(amount("1", { ratePerKg: null }), undefined);
+  assert.equal(amount("abc"), undefined);
+});
+
+test("janela de registo: valor a vista, dados opcionais recolhidos e falha da tarifa nao bloqueia", () => {
+  const view = read("components/admin/weight/weight-order-view.tsx");
+  assert.match(view, /after: \(weight\) => <WeightPackageEstimate weight=\{weight\} minimum=\{view\.minimum\} \/>/);
+  assert.match(view, /name: "trackingCode"[^}]*secondary: true/);
+  const estimate = read("components/admin/weight/weight-package-estimate.tsx");
+  assert.match(estimate, /Valor a cobrar por este pacote/);
+  assert.match(estimate, /Pode registar na mesma/);
 });

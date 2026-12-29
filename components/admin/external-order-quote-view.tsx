@@ -2010,7 +2010,7 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
       </div>
       {clarificationOpen ? (
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-black/45 px-4 py-6"
+          className="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-black/45 px-4 py-6 backdrop-blur-sm"
           onClick={() => {
             if (!isRequestingClarification) setClarificationOpen(false);
           }}

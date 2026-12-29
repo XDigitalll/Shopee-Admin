@@ -498,7 +498,7 @@ function SuspendModal({ admin, onClose, onConfirm }: { admin: ManagedAdmin; onCl
   const [reason, setReason] = useState("");
   const [duration, setDuration] = useState("7d");
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/45 p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/45 p-4 backdrop-blur-sm" onClick={onClose}>
       <div className="w-full max-w-md rounded-[28px] bg-[var(--color-background-secondary)] p-6 shadow-2xl" onClick={(event) => event.stopPropagation()}>
         <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#E8431A]">Suspensão temporária</p>
         <h2 className="mt-2 font-[family-name:var(--font-sora)] text-2xl font-semibold text-[var(--color-text-primary)]">Suspender {admin.name}</h2>
@@ -547,7 +547,7 @@ function AdminFormDrawer({
 }) {
   const modules = ROLE_ACCESS[form.role];
   return (
-    <div className={`fixed inset-0 z-[70] transition ${open ? "pointer-events-auto bg-slate-950/45" : "pointer-events-none bg-transparent"}`} onClick={onClose}>
+    <div className={`fixed inset-0 z-[70] transition ${open ? "pointer-events-auto bg-slate-950/45 backdrop-blur-sm" : "pointer-events-none bg-transparent"}`} onClick={onClose}>
       <aside className={`absolute right-0 top-0 h-full w-full max-w-[420px] overflow-y-auto border-l border-[var(--color-border)] bg-[var(--color-background-secondary)] shadow-2xl transition-transform duration-200 ${open ? "translate-x-0" : "translate-x-full"}`} onClick={(event) => event.stopPropagation()}>
         <div className="sticky top-0 z-10 border-b border-[var(--color-border)] bg-[var(--color-background-secondary)] px-5 py-4">
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#E8431A]">{mode === "create" ? "Novo administrador" : "Editar administrador"}</p>

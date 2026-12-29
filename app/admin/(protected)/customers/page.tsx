@@ -136,7 +136,7 @@ function InviteModal({ onClose, onDone }: { onClose: () => void; onDone: () => v
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: "rgba(0,0,0,0.45)" }} onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-sm" style={{ background: "rgba(0,0,0,0.45)" }} onClick={onClose}>
       <div className="w-full max-w-sm rounded-[28px] bg-[var(--color-surface)] p-7 shadow-2xl" onClick={e => e.stopPropagation()}>
         <h2 className="mb-4 font-[family-name:var(--font-sora)] text-xl font-semibold">Convidar cliente</h2>
         <p className="mb-5 text-sm text-[var(--color-text-secondary)]">Envia um convite por email para um novo cliente.</p>
@@ -181,7 +181,7 @@ function SuspendModal({ customer, onClose, onDone }: { customer: AdminCustomer; 
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: "rgba(0,0,0,0.45)" }} onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-sm" style={{ background: "rgba(0,0,0,0.45)" }} onClick={onClose}>
       <div className="w-full max-w-sm rounded-[28px] bg-[var(--color-surface)] p-7 shadow-2xl" onClick={e => e.stopPropagation()}>
         <h2 className="mb-2 font-[family-name:var(--font-sora)] text-xl font-semibold">
           {isSuspending ? "Suspender conta" : "Reactivar conta"}

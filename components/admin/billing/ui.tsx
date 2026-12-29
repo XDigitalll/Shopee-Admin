@@ -1,11 +1,12 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { ActionError, AdminConfirmDialog } from "@/components/admin/feedback-state";
 import { adminApiFetch } from "@/lib/admin/api-client";
 import { idempotencyKeyFor, payloadSignature, releaseIdempotencyKey, statusMeta, type Money, type Tone } from "@/lib/admin/billing";
 import { formatMoney } from "@/lib/admin/format";
+import { shrinkPhoto } from "@/lib/admin/shrink-photo";
 
 const TONE_CLASSES: Record<Tone, string> = {
   neutral: "bg-[var(--color-background-tertiary)] text-[var(--color-text-secondary)]",
@@ -124,6 +125,13 @@ export type ActionField = {
   inputMode?: "text" | "decimal";
   /** Limite de caracteres nos campos de texto. */
   maxLength?: number;
+  /** Unidade mostrada dentro do campo de texto (ex.: "kg"); o campo fica com letra grande. */
+  unit?: string;
+  autoFocus?: boolean;
+  /** Vai para «Dados opcionais», fechado por omissão, para a janela mostrar só o essencial. */
+  secondary?: boolean;
+  /** Conteúdo logo abaixo do campo, a partir do que está escrito (ex.: o valor a cobrar). */
+  after?: (value: string) => ReactNode;
   /** So mostra o campo quando a condicao e verdadeira. */
   when?: (values: Record<string, string>) => boolean;
   /** Campo próprio (ex.: tabela de escalões): recebe e devolve o valor em texto e trata das suas etiquetas. */
@@ -145,6 +153,94 @@ export function ActionDialog({ request, onClose, onDone }: { request: ActionRequ
   return <ActionDialogBody key={request.title + request.message} request={request} onClose={onClose} onDone={onDone} />;
 }
 
+/** Escolha de ficheiro com botão grande, pré-visualização e, no telemóvel, a câmara directamente. */
+function FilePicker({ label, hint, accept, file, disabled: locked, onChange }: {
+  label: string;
+  hint?: string;
+  accept: string;
+  file: File | null;
+  disabled: boolean;
+  onChange: (file: File | null) => void;
+}) {
+  const [preview, setPreview] = useState<string | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const disabled = locked || preparing;
+  useEffect(() => () => {
+    if (preview) URL.revokeObjectURL(preview);
+  }, [preview]);
+
+  async function choose(picked: File | null) {
+    setPreparing(true);
+    const next = picked ? await shrinkPhoto(picked) : null;
+    setPreparing(false);
+    setPreview(next?.type.startsWith("image/") ? URL.createObjectURL(next) : null);
+    onChange(next);
+  }
+
+  const picker = (text: string, camera: boolean, className: string) => (
+    <label className={`cursor-pointer focus-within:ring-4 focus-within:ring-[rgba(232,67,26,0.2)] ${disabled ? "pointer-events-none opacity-60" : ""} ${className}`}>
+      {text}
+      <input
+        type="file"
+        aria-label={`${label}: ${text}`}
+        accept={camera ? "image/*" : accept}
+        capture={camera ? "environment" : undefined}
+        disabled={disabled}
+        className="sr-only"
+        onChange={(event) => {
+          const next = event.target.files?.[0];
+          // Limpa o campo para se poder escolher outra vez o mesmo ficheiro; cancelar mantém o que já estava.
+          event.target.value = "";
+          if (next) void choose(next);
+        }}
+      />
+    </label>
+  );
+  const button = "inline-flex min-h-11 items-center justify-center rounded-full border border-[var(--color-border)] bg-[var(--color-background-secondary)] px-4 text-sm font-semibold text-[var(--color-text-primary)]";
+  // A câmara só interessa em ecrãs de toque; no computador abriria a mesma janela de ficheiros.
+  const camera = accept.includes("image/") ? picker("Tirar fotografia", true, `${button} [@media(pointer:fine)]:hidden`) : null;
+
+  return (
+    <div className="text-sm" role="group" aria-label={label}>
+      <p className="font-semibold text-[var(--color-text-primary)]">{label}</p>
+      <div
+        className="mt-1.5 rounded-2xl border-2 border-dashed border-[var(--color-border)] bg-[var(--color-background-tertiary)] p-3"
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={(event) => {
+          event.preventDefault();
+          const next = event.dataTransfer.files?.[0];
+          if (next && !disabled) void choose(next);
+        }}
+      >
+        {file ? (
+          <div className="flex items-center gap-3">
+            {preview ? (
+              // eslint-disable-next-line @next/next/no-img-element -- pré-visualização local, ainda por enviar
+              <img src={preview} alt="Pré-visualização" className="h-20 w-20 shrink-0 rounded-xl object-cover" />
+            ) : null}
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-semibold text-[var(--color-text-primary)]">{file.name}</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {camera}
+                {picker("Trocar", false, button)}
+                <button type="button" className={button} disabled={disabled} onClick={() => void choose(null)}>Remover</button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            {camera}
+            {picker("Escolher ficheiro", false, button)}
+            <span className="hidden text-[var(--color-text-secondary)] [@media(pointer:fine)]:inline">ou arraste para aqui</span>
+            {preparing ? <span role="status">A preparar a fotografia…</span> : null}
+          </div>
+        )}
+      </div>
+      {hint ? <p className="mt-1 text-xs text-[var(--color-text-secondary)]">{hint}</p> : null}
+    </div>
+  );
+}
+
 function ActionDialogBody({ request, onClose, onDone }: { request: ActionRequest; onClose: () => void; onDone: () => void }) {
   const [values, setValues] = useState<Record<string, string>>(() =>
     Object.fromEntries((request.fields ?? []).map((field) => [field.name, field.initial ?? ""]))
@@ -153,6 +249,13 @@ function ActionDialogBody({ request, onClose, onDone }: { request: ActionRequest
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const visible = (request.fields ?? []).filter((field) => !field.when || field.when(values));
+  const secondary = visible.filter((field) => field.secondary);
+
+  // O erro refere-se ao que lá estava: desaparece assim que se muda um campo.
+  function setValue(name: string, value: string) {
+    setError("");
+    setValues((current) => ({ ...current, [name]: value }));
+  }
 
   async function confirm() {
     if (pending) return;
@@ -175,6 +278,81 @@ function ActionDialogBody({ request, onClose, onDone }: { request: ActionRequest
     }
   }
 
+  const renderField = (field: ActionField) => field.render ? (
+    <div key={field.name}>
+      {field.render(values[field.name] ?? "", (value) => setValue(field.name, value))}
+    </div>
+  ) : field.kind === "file" ? (
+    <FilePicker
+      key={field.name}
+      label={field.required ? `${field.label} *` : field.label}
+      hint={field.hint}
+      accept={field.accept ?? "image/*,application/pdf"}
+      file={files[field.name] ?? null}
+      disabled={pending}
+      onChange={(file) => {
+        setError("");
+        setFiles((current) => ({ ...current, [field.name]: file }));
+      }}
+    />
+  ) : (
+    <Field key={field.name} label={field.required ? `${field.label} *` : field.label} hint={field.hint}>
+      {field.kind === "textarea" ? (
+        <textarea
+          className="admin-input min-h-[88px] w-full"
+          value={values[field.name] ?? ""}
+          onChange={(event) => setValue(field.name, event.target.value)}
+        />
+      ) : field.kind === "select" ? (
+        <select
+          className="admin-input w-full"
+          value={values[field.name] ?? ""}
+          onChange={(event) => setValue(field.name, event.target.value)}
+        >
+          <option value="">Escolher…</option>
+          {(field.options ?? []).map((option) => (
+            <option key={option.value} value={option.value}>{option.label}</option>
+          ))}
+        </select>
+      ) : field.kind === "datetime" ? (
+        <input
+          type="datetime-local"
+          className="admin-input w-full"
+          value={values[field.name] ?? ""}
+          onChange={(event) => setValue(field.name, event.target.value)}
+        />
+      ) : field.kind === "checkbox" ? (
+        <input
+          type="checkbox"
+          className="h-4 w-4"
+          checked={values[field.name] === "true"}
+          onChange={(event) => setValue(field.name, event.target.checked ? "true" : "")}
+        />
+      ) : (
+        <div className="relative">
+          <input
+            type={field.kind === "number" ? "number" : "text"}
+            inputMode={field.kind === "number" ? "decimal" : field.inputMode}
+            maxLength={field.kind === "number" ? undefined : field.maxLength}
+            step={field.kind === "number" ? "0.01" : undefined}
+            min={field.kind === "number" ? "0" : undefined}
+            className={`admin-input w-full ${field.unit ? "pr-14! text-2xl! font-bold!" : ""}`}
+            autoFocus={field.autoFocus}
+            autoComplete={field.unit ? "off" : undefined}
+            disabled={pending}
+            value={values[field.name] ?? ""}
+            onChange={(event) => setValue(field.name, event.target.value)}
+          />
+          {field.unit ? (
+            <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-lg font-semibold text-[var(--color-text-secondary)]">
+              {field.unit}
+            </span>
+          ) : null}
+        </div>
+      )}
+    </Field>
+  );
+
   return (
     <AdminConfirmDialog
       open
@@ -183,69 +361,30 @@ function ActionDialogBody({ request, onClose, onDone }: { request: ActionRequest
       confirmLabel={request.confirmLabel}
       danger={request.danger}
       pending={pending}
+      form={visible.length > 0}
       onConfirm={confirm}
       onCancel={() => (pending ? undefined : onClose())}
     >
       <div className="space-y-3">
-        {visible.map((field) => field.render ? (
-          <div key={field.name}>
-            {field.render(values[field.name] ?? "", (value) => setValues((current) => ({ ...current, [field.name]: value })))}
+        {visible.filter((field) => !field.secondary).map((field) => (
+          <div key={field.name} className="space-y-3">
+            {renderField(field)}
+            {field.after?.(values[field.name] ?? "")}
           </div>
-        ) : (
-          <Field key={field.name} label={field.required ? `${field.label} *` : field.label} hint={field.hint}>
-            {field.kind === "textarea" ? (
-              <textarea
-                className="admin-input min-h-[88px] w-full"
-                value={values[field.name] ?? ""}
-                onChange={(event) => setValues((current) => ({ ...current, [field.name]: event.target.value }))}
-              />
-            ) : field.kind === "select" ? (
-              <select
-                className="admin-input w-full"
-                value={values[field.name] ?? ""}
-                onChange={(event) => setValues((current) => ({ ...current, [field.name]: event.target.value }))}
-              >
-                <option value="">Escolher…</option>
-                {(field.options ?? []).map((option) => (
-                  <option key={option.value} value={option.value}>{option.label}</option>
-                ))}
-              </select>
-            ) : field.kind === "file" ? (
-              <input
-                type="file"
-                accept={field.accept ?? "image/*,application/pdf"}
-                className="block w-full text-sm"
-                onChange={(event) => setFiles((current) => ({ ...current, [field.name]: event.target.files?.[0] ?? null }))}
-              />
-            ) : field.kind === "datetime" ? (
-              <input
-                type="datetime-local"
-                className="admin-input w-full"
-                value={values[field.name] ?? ""}
-                onChange={(event) => setValues((current) => ({ ...current, [field.name]: event.target.value }))}
-              />
-            ) : field.kind === "checkbox" ? (
-              <input
-                type="checkbox"
-                className="h-4 w-4"
-                checked={values[field.name] === "true"}
-                onChange={(event) => setValues((current) => ({ ...current, [field.name]: event.target.checked ? "true" : "" }))}
-              />
-            ) : (
-              <input
-                type={field.kind === "number" ? "number" : "text"}
-                inputMode={field.kind === "number" ? "decimal" : field.inputMode}
-                maxLength={field.kind === "number" ? undefined : field.maxLength}
-                step={field.kind === "number" ? "0.01" : undefined}
-                min={field.kind === "number" ? "0" : undefined}
-                className="admin-input w-full"
-                value={values[field.name] ?? ""}
-                onChange={(event) => setValues((current) => ({ ...current, [field.name]: event.target.value }))}
-              />
-            )}
-          </Field>
         ))}
-        <ActionError message={error} />
+        {secondary.length ? (
+          <details className="rounded-2xl border border-[var(--color-border)] px-4">
+            <summary className="flex min-h-11 cursor-pointer items-center text-sm font-semibold text-[var(--color-text-primary)]">
+              Dados opcionais ({secondary.map((field) => field.label.toLowerCase()).join(", ")})
+              <span aria-hidden="true" className="ml-auto pl-3">▾</span>
+            </summary>
+            <div className="space-y-3 pb-4">{secondary.map(renderField)}</div>
+          </details>
+        ) : null}
+        {/* Numa janela comprida o erro podia ficar fora da vista, por baixo dos campos. */}
+        <div key={error} ref={(node) => { if (node && error) node.scrollIntoView({ block: "nearest" }); }}>
+          <ActionError message={error} />
+        </div>
       </div>
     </AdminConfirmDialog>
   );

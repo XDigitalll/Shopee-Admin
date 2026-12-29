@@ -378,6 +378,7 @@ export function AdminConfirmDialog({
   cancelLabel = "Cancelar",
   danger = false,
   pending = false,
+  form = false,
   children,
   onConfirm,
   onCancel,
@@ -389,6 +390,8 @@ export function AdminConfirmDialog({
   cancelLabel?: string;
   danger?: boolean;
   pending?: boolean;
+  /** Janela com campos: sem o ícone, e um toque fora não a fecha (perdia-se o que já foi preenchido). */
+  form?: boolean;
   children?: React.ReactNode;
   onConfirm: () => void;
   onCancel: () => void;
@@ -398,7 +401,7 @@ export function AdminConfirmDialog({
   }
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-[rgba(15,23,42,0.58)] px-3 py-4 sm:px-4 sm:py-6" onClick={onCancel}>
+    <div className="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-[rgba(15,23,42,0.58)] px-3 py-4 sm:px-4 sm:py-6 backdrop-blur-sm" onClick={form ? undefined : onCancel}>
       <div
         role="dialog"
         aria-modal="true"
@@ -407,16 +410,18 @@ export function AdminConfirmDialog({
         onClick={(event) => event.stopPropagation()}
       >
         <div className="admin-modal-body p-5 sm:p-6">
-          <div className={`flex h-12 w-12 items-center justify-center rounded-full ${danger ? "bg-[rgba(232,67,26,0.12)] text-[var(--color-danger)]" : "bg-[var(--color-background-tertiary)] text-[var(--color-text-secondary)]"}`}>
-            {danger ? "!" : "?"}
-          </div>
-          <h2 className="mt-4 font-[family-name:var(--font-sora)] text-xl font-semibold text-[var(--color-text-primary)]">
+          {form ? null : (
+            <div className={`mb-4 flex h-12 w-12 items-center justify-center rounded-full ${danger ? "bg-[rgba(232,67,26,0.12)] text-[var(--color-danger)]" : "bg-[var(--color-background-tertiary)] text-[var(--color-text-secondary)]"}`}>
+              {danger ? "!" : "?"}
+            </div>
+          )}
+          <h2 className="font-[family-name:var(--font-sora)] text-xl font-semibold text-[var(--color-text-primary)]">
             {title}
           </h2>
           <p className="mt-2 text-sm leading-6 text-[var(--color-text-secondary)]">{message}</p>
           {children ? <div className="mt-4">{children}</div> : null}
         </div>
-        <div className="admin-modal-footer flex flex-col-reverse gap-3 border-t border-[var(--color-border)] p-4 sm:flex-row sm:p-6">
+        <div className={`admin-modal-footer flex gap-3 border-t border-[var(--color-border)] p-4 sm:flex-row sm:p-6 ${form ? "[&>button]:flex-1 sm:[&>button]:flex-none" : "flex-col-reverse"}`}>
           <button
             type="button"
             onClick={onConfirm}

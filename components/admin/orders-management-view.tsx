@@ -566,7 +566,7 @@ function OrdersDrawer({
     <>
       {purchaseModalOpen && order ? (
         <div
-          className="fixed inset-0 z-[80] flex items-end justify-center bg-black/70 px-4 pb-4 pt-6 sm:items-center sm:pb-6"
+          className="fixed inset-0 z-[80] flex items-end justify-center bg-black/70 px-4 pb-4 pt-6 sm:items-center sm:pb-6 backdrop-blur-sm"
           onClick={(event) => {
             if (event.target === event.currentTarget && !isPending) {
               setPurchaseModalOpen(false);
