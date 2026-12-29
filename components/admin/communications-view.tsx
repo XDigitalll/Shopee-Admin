@@ -15,7 +15,7 @@ import {
   type ActionRequest,
 } from "@/components/admin/billing/ui";
 import { CommunicationAdminHistory, DispatchExplorer } from "@/components/admin/communications-history";
-import { AdminBanner, AdminSectionSkeleton, AdminStateCard } from "@/components/admin/feedback-state";
+import { AdminBanner, AdminFeedbackDock, AdminSectionSkeleton, AdminStateCard } from "@/components/admin/feedback-state";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { adminApiFetch, getApiErrorMessage } from "@/lib/admin/api-client";
 import {
@@ -227,7 +227,7 @@ export function CommunicationsView() {
         <button type="button" className={smallButton} onClick={() => void load()}>Actualizar</button>
       </div>
 
-      {notice ? <AdminBanner tone="success" message={notice} /> : null}
+      <AdminFeedbackDock feedback={notice ? { tone: "success", message: notice } : null} onClose={() => setNotice("")} />
 
       <Section
         title="Modo do outbox"

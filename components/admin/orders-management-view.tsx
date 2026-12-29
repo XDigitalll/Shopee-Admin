@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { AttentionDot } from "@/components/admin/attention-dot";
-import { ActionError, AdminBanner, AdminListLoadingOverlay, AdminSpinner, AdminStateCard, AdminTableSkeleton, ProcessingOverlay } from "@/components/admin/feedback-state";
+import { ActionError, AdminBanner, AdminFeedbackDock, AdminListLoadingOverlay, AdminSpinner, AdminStateCard, AdminTableSkeleton, ProcessingOverlay } from "@/components/admin/feedback-state";
 import { WhatsAppPhone } from "@/components/admin/whatsapp-link";
 import { useAsyncAction } from "@/hooks/useAsyncAction";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
@@ -1013,7 +1013,7 @@ function SharedOrdersView({
       ) : null}
 
       {notice ? <AdminBanner message={notice} tone="success" /> : null}
-      {feedback ? <AdminBanner message={feedback.message} tone={feedback.tone} /> : null}
+      <AdminFeedbackDock feedback={feedback} onClose={() => setFeedback(null)} />
 
       {showStatusCards ? (
         <section className="admin-responsive-grid">

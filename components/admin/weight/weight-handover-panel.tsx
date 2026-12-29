@@ -15,7 +15,7 @@ import {
   smallButton,
   type ActionRequest,
 } from "@/components/admin/billing/ui";
-import { AdminBanner } from "@/components/admin/feedback-state";
+import { AdminFeedbackDock } from "@/components/admin/feedback-state";
 import { WeightFileButton, WeightLoadError, WeightLoading, isAccessDenied, text, useWeightResource } from "@/components/admin/weight/weight-common";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import type { Tone } from "@/lib/admin/billing";
@@ -30,6 +30,7 @@ import {
   noticeChannelLabel,
   noticeStatus,
   weightArrivalNoticePath,
+  weightCloseWithoutWeighingPath,
   weightOrderPagePath,
   weightOrderPath,
   weightWriteErrorMessage,
@@ -89,6 +90,27 @@ function advanceRequest(view: WeightOrderView, onDone: () => void): ActionReques
   };
 }
 
+/** Entrega já feita sem pesagem: fecha com motivo, sem inventar peso nem cobrança. */
+function exceptionalCloseRequest(view: WeightOrderView, onDone: () => void): ActionRequest {
+  return {
+    title: "Fechar entrega sem pesagem",
+    message: `Use só se a encomenda ${view.orderCode ?? view.orderId} já foi mesmo entregue ao cliente e já não pode ser pesada. Fica como entregue, sem peso e sem cobrança de transporte por peso. O seu nome, a data e o motivo ficam registados.`,
+    confirmLabel: "Fechar como entregue",
+    danger: true,
+    fields: [
+      { name: "reason", label: "Motivo", kind: "textarea", required: true, maxLength: 300, hint: "Entre 10 e 300 caracteres. Ex.: entregue antes de o sistema pedir a pesagem." },
+    ],
+    submit: async (values) => {
+      try {
+        await billingWrite(weightCloseWithoutWeighingPath(view.orderId), "POST", { reason: values.reason.trim() });
+        onDone();
+      } catch (failure) {
+        throw new Error(weightWriteErrorMessage(failure, "Não foi possível fechar a entrega."));
+      }
+    },
+  };
+}
+
 /**
  * Fase 3.14 — da chegada à sede até à entrega ou ao levantamento, em cinco passos separados. Aparece na página do peso e
  * no detalhe da encomenda. Nada avança sozinho e a escolha é sempre do cliente.
@@ -99,6 +121,19 @@ export function WeightHandoverPanel({ view, onChanged, onReceive }: { view: Weig
   const [message, setMessage] = useState("");
   const steps = handoverSteps(view);
   const handover = view.handover;
+  const exceptional = view.exceptionalClose;
+  if (exceptional?.closedAt) {
+    return (
+      <Section title="Entrega fechada sem pesagem" description="Fecho excepcional: não há peso, fotografia nem cobrança por peso desta encomenda.">
+        <AdminFeedbackDock feedback={message ? { tone: "success", message } : null} onClose={() => setMessage("")} />
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Fact label="Fechada em">{dateTime(exceptional.closedAt)}</Fact>
+          <Fact label="Por">{text(exceptional.closedBy)}</Fact>
+          <Fact label="Motivo">{text(exceptional.reason)}</Fact>
+        </div>
+      </Section>
+    );
+  }
   if (!handover || steps.length === 0) return null;
 
   const summary = handover.summary;
@@ -156,7 +191,7 @@ export function WeightHandoverPanel({ view, onChanged, onReceive }: { view: Weig
 
   return (
     <Section title="Da chegada à entrega" description="Cinco passos separados. Chegar à sede não marca a encomenda como pronta.">
-      {message ? <div className="mb-4"><AdminBanner message={message} tone="success" /></div> : null}
+      <AdminFeedbackDock feedback={message ? { tone: "success", message } : null} onClose={() => setMessage("")} />
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Fact label="Encomenda">{orderStatus ? humanizeOrderStatus(orderStatus) : "--"}</Fact>
         <Fact label="Recepção">{view.allPackagesReceivedAt ? "Encerrada" : view.packageCount ? "Aberta" : "Por iniciar"}</Fact>
@@ -225,6 +260,23 @@ export function WeightHandoverPanel({ view, onChanged, onReceive }: { view: Weig
       </ol>
       {stateOf("advance") === "todo" && !canAdvance ? (
         <p className="mt-3 text-xs text-[var(--color-text-secondary)]">Quem avança a encomenda é a gestão de encomendas.</p>
+      ) : null}
+      {exceptional?.available ? (
+        <div className="mt-5 flex flex-col gap-3 rounded-2xl border border-[var(--color-border-strong)] p-3 sm:flex-row sm:items-center sm:justify-between sm:p-4">
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">Já foi entregue e nunca foi pesada?</h3>
+            <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
+              Se ainda a pode pesar, registe a pesagem. Se o cliente já a tem, feche a entrega com um motivo.
+            </p>
+          </div>
+          <button
+            type="button"
+            className={stepButton}
+            onClick={() => open(exceptionalCloseRequest(view, () => setMessage("Entrega fechada sem pesagem.")))}
+          >
+            Fechar sem pesagem
+          </button>
+        </div>
       ) : null}
       <ActionDialog
         request={dialog}

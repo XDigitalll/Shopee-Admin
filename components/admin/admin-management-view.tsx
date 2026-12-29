@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
+import { AdminFeedbackDock } from "@/components/admin/feedback-state";
 import { DeliveryIcon, ImageIcon, LayersIcon, LockIcon, OrdersIcon, PlusIcon, QuoteIcon, ShieldIcon, UsersIcon, WalletIcon, BoxIcon, ChartIcon } from "@/components/admin/icons";
 import { WhatsAppPhone } from "@/components/admin/whatsapp-link";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
@@ -300,21 +301,6 @@ function AdminAvatar({ admin, size = 42 }: { admin: ManagedAdmin; size?: number 
       style={{ width: size, height: size, background: style.bg, color: style.text, fontSize: Math.max(12, size * 0.34) }}
     >
       {getInitials(admin.name)}
-    </div>
-  );
-}
-
-function FeedbackBanner({ tone, message }: { tone: "success" | "error"; message: string }) {
-  return (
-    <div
-      className="rounded-[20px] border px-5 py-3 text-sm font-medium"
-      style={{
-        borderColor: tone === "success" ? "#BBF7D0" : "rgba(232,67,26,0.22)",
-        background: tone === "success" ? "#F0FFF4" : "rgba(232,67,26,0.08)",
-        color: tone === "success" ? "#166534" : "#B42318",
-      }}
-    >
-      {message}
     </div>
   );
 }
@@ -932,7 +918,7 @@ export function AdminManagementView() {
         </div>
       </section>
 
-      {feedback ? <FeedbackBanner tone={feedback.tone} message={feedback.message} /> : null}
+      <AdminFeedbackDock feedback={feedback} onClose={() => setFeedback(null)} />
       <StatsCards stats={stats} />
 
       <section className="admin-card p-5">

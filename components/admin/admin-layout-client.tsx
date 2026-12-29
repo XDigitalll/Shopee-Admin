@@ -97,7 +97,7 @@ function InnerLayout({ children }: { children: React.ReactNode }) {
     <>
       <AdminShell counters={counters}>{children}</AdminShell>
       {paymentNotice ? (
-        <div className="fixed right-5 top-5 z-[70] w-[min(360px,calc(100vw-2rem))] rounded-[24px] border border-[#86EFAC] bg-[#F0FDF4] p-4 text-[#14532D] shadow-[0_18px_48px_rgba(15,23,42,0.18)]">
+        <div className="fixed right-5 top-5 z-[110] w-[min(360px,calc(100vw-2rem))] rounded-[24px] border border-[#86EFAC] bg-[#F0FDF4] p-4 text-[#14532D] shadow-[0_18px_48px_rgba(15,23,42,0.18)]">
           <div className="flex items-start justify-between gap-3">
             <div>
               <p className="font-[family-name:var(--font-sora)] text-sm font-semibold">Novo pagamento manual</p>
@@ -124,7 +124,7 @@ function InnerLayout({ children }: { children: React.ReactNode }) {
         </div>
       ) : null}
       {codNotice ? (
-        <div className="fixed right-5 top-5 z-[70] mt-28 w-[min(360px,calc(100vw-2rem))] rounded-[24px] border border-[#FCA5A5] bg-[#FEF2F2] p-4 text-[#7F1D1D] shadow-[0_18px_48px_rgba(15,23,42,0.18)]">
+        <div className="fixed right-5 top-5 z-[110] mt-28 w-[min(360px,calc(100vw-2rem))] rounded-[24px] border border-[#FCA5A5] bg-[#FEF2F2] p-4 text-[#7F1D1D] shadow-[0_18px_48px_rgba(15,23,42,0.18)]">
           <div className="flex items-start justify-between gap-3">
             <div>
               <p className="font-[family-name:var(--font-sora)] text-sm font-semibold">Novo pedido COD interno para preparar</p>

@@ -16,7 +16,7 @@ import {
   smallButton,
   type ActionRequest,
 } from "@/components/admin/billing/ui";
-import { AdminBanner } from "@/components/admin/feedback-state";
+import { AdminBanner, AdminFeedbackDock } from "@/components/admin/feedback-state";
 import {
   WeightBackLink,
   WeightFileButton,
@@ -1163,7 +1163,10 @@ export function WeightOrderView({ orderId }: { orderId: string }) {
         </div>
       </header>
 
-      {notice ? <AdminBanner message={notice.text} tone={notice.failed ? "error" : "success"} /> : null}
+      <AdminFeedbackDock
+        feedback={notice ? { tone: notice.failed ? "error" : "success", message: notice.text } : null}
+        onClose={() => setNotice("")}
+      />
       {loading && !data ? <WeightLoading message="A obter a cobrança por peso desta encomenda." /> : null}
       {error && !data ? <WeightLoadError error={error} onRetry={reload} deniedMessage={DENIED} /> : null}
       {data ? <Body view={data} actions={actionsFor(data)} onChanged={reload} /> : null}

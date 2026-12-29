@@ -15,7 +15,7 @@ import {
   smallButton,
   type ActionRequest,
 } from "@/components/admin/billing/ui";
-import { AdminBanner, AdminSectionSkeleton } from "@/components/admin/feedback-state";
+import { AdminBanner, AdminFeedbackDock, AdminSectionSkeleton } from "@/components/admin/feedback-state";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { adminApiFetch, getApiErrorMessage } from "@/lib/admin/api-client";
 import { reasonLabel, type OrderLine, type PriceAdjustment, type SupplementaryCharge } from "@/lib/admin/billing";
@@ -183,7 +183,7 @@ export function OrderProductsPanel({
       </div>
 
       <div className="mt-4 space-y-3">
-        {notice ? <AdminBanner tone="success" message={notice} /> : null}
+        <AdminFeedbackDock feedback={notice ? { tone: "success", message: notice } : null} onClose={() => setNotice("")} />
         {fatal ? (
           <div className="space-y-2">
             <AdminBanner tone="error" message={fatal} />

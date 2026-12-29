@@ -1,10 +1,13 @@
 "use client";
 
+import { useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
+
 type AdminFeedbackTone = "info" | "success" | "error" | "loading";
 
 function toneClasses(tone: AdminFeedbackTone) {
   if (tone === "success") {
-    return "border-[rgba(21,128,61,0.18)] bg-[rgba(21,128,61,0.08)] text-[#166534]";
+    return "border-[rgba(21,128,61,0.18)] bg-[rgba(21,128,61,0.08)] text-[var(--color-success-text)]";
   }
 
   if (tone === "error") {
@@ -129,7 +132,7 @@ export function AdminStateCard({
               tone === "error"
                 ? "bg-[rgba(232,67,26,0.12)] text-[var(--color-danger)]"
                 : tone === "success"
-                  ? "bg-[rgba(21,128,61,0.12)] text-[#166534]"
+                  ? "bg-[rgba(21,128,61,0.12)] text-[var(--color-success-text)]"
                   : "bg-[rgba(232,67,26,0.1)] text-[var(--color-danger)]"
             }`}
             aria-hidden="true"
@@ -278,6 +281,19 @@ export function AdminCardListSkeleton({
   );
 }
 
+/** Contorno do aviso flutuante. O fundo é sempre opaco: nada do que está por trás se mistura com o texto. */
+function dockBorder(tone: AdminFeedbackTone) {
+  if (tone === "success") return "border-[#16A34A]";
+  if (tone === "error") return "border-[var(--color-danger)]";
+  return "border-[var(--color-border-strong)]";
+}
+
+const SUCCESS_VISIBLE_MS = 8000;
+
+/**
+ * Aviso flutuante do painel. Fica directamente no <body> e acima de todas as janelas (a mais alta usa z-[90]), para que
+ * nenhuma mensagem fique por trás de um diálogo. As de sucesso fecham sozinhas; as de erro só quando a pessoa as fecha.
+ */
 export function AdminFeedbackDock({
   feedback,
   onClose,
@@ -285,19 +301,32 @@ export function AdminFeedbackDock({
   feedback: { tone: AdminFeedbackTone; message: string } | null;
   onClose: () => void;
 }) {
-  if (!feedback) {
+  const closeRef = useRef(onClose);
+  useEffect(() => {
+    closeRef.current = onClose;
+  });
+
+  const successMessage = feedback?.tone === "success" ? feedback.message : null;
+  useEffect(() => {
+    if (!successMessage) return;
+    const timer = window.setTimeout(() => closeRef.current(), SUCCESS_VISIBLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [successMessage]);
+
+  if (!feedback || typeof document === "undefined") {
     return null;
   }
 
   const isLoading = feedback.tone === "loading";
 
-  return (
-    <div className="pointer-events-none fixed inset-x-0 top-4 z-50 flex justify-center px-4">
+  return createPortal(
+    <div className="pointer-events-none fixed inset-x-0 top-4 z-[120] flex justify-center px-4">
       <div
-        className={`pointer-events-auto w-full max-w-2xl rounded-[24px] border bg-[var(--color-background-secondary)]/96 p-3 shadow-[0_18px_48px_rgba(15,23,42,0.14)] backdrop-blur ${toneClasses(feedback.tone)}`}
+        className={`pointer-events-auto max-h-[60vh] w-full max-w-2xl overflow-y-auto rounded-[24px] border-2 bg-[var(--color-background-secondary)] p-3 shadow-[0_18px_48px_rgba(15,23,42,0.45)] ${dockBorder(feedback.tone)}`}
         role={feedback.tone === "error" ? "alert" : "status"}
         aria-live={feedback.tone === "error" ? "assertive" : "polite"}
         aria-busy={isLoading}
+        onClick={(event) => event.stopPropagation()}
       >
         <div className="flex items-start gap-3">
           {isLoading ? (
@@ -310,7 +339,7 @@ export function AdminFeedbackDock({
                 feedback.tone === "error"
                   ? "bg-[rgba(232,67,26,0.12)] text-[var(--color-danger)]"
                   : feedback.tone === "success"
-                    ? "bg-[rgba(21,128,61,0.12)] text-[#166534]"
+                    ? "bg-[rgba(21,128,61,0.12)] text-[var(--color-success-text)]"
                     : "bg-[var(--color-background-tertiary)] text-[var(--color-text-secondary)]"
               }`}
             >
@@ -327,7 +356,7 @@ export function AdminFeedbackDock({
                     ? "Atencao necessaria"
                     : "Atualizacao do painel"}
             </p>
-            <p className="mt-1 text-sm text-current">{feedback.message}</p>
+            <p className="mt-1 break-words text-sm text-[var(--color-text-primary)]">{feedback.message}</p>
           </div>
           {isLoading ? null : (
             <button type="button" onClick={onClose} className="rounded-full bg-[var(--color-background-tertiary)] px-3 py-1 text-sm font-medium text-[var(--color-text-secondary)]">
@@ -336,7 +365,8 @@ export function AdminFeedbackDock({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

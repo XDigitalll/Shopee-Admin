@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 import { FormEvent, useEffect, useMemo, useState } from "react";
 
+import { AdminFeedbackDock } from "@/components/admin/feedback-state";
 import { adminApiFetch } from "@/lib/admin/api-client";
 
 type DiscountType = "PERCENTAGE" | "FIXED_AMOUNT";
@@ -214,11 +215,10 @@ export function CouponsManagementView() {
         </button>
       </div>
 
-      {message ? (
-        <div className={`rounded-2xl border px-4 py-3 text-sm font-semibold ${message.type === "success" ? "border-green-200 bg-green-50 text-green-700" : "border-red-200 bg-red-50 text-red-700"}`}>
-          {message.text}
-        </div>
-      ) : null}
+      <AdminFeedbackDock
+        feedback={message ? { tone: message.type, message: message.text } : null}
+        onClose={() => setMessage(null)}
+      />
 
       <div className="grid gap-4 md:grid-cols-4">
         <StatCard label="Ativos" value={stats?.activeCoupons ?? 0} />

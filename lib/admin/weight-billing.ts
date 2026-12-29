@@ -60,7 +60,8 @@ export type WeightOperation =
   | "VOID_WEIGHT_PAYMENT"
   | "RESOLVE_COURIER_SHORTFALL"
   | "REGENERATE_PICKUP_CODE"
-  | "NOTIFY_ARRIVAL";
+  | "NOTIFY_ARRIVAL"
+  | "CLOSE_WITHOUT_WEIGHING";
 
 /** OrderStatus do backend (conjunto grande, partilhado com as encomendas): mantido como texto. */
 export type OrderStatusCode = string;
@@ -332,6 +333,8 @@ export type WeightOrderView = {
   cancellationRefund?: WeightCancellationRefundView | null;
   /** Fase 3.14: aviso ao cliente e escolha de entrega ou levantamento (null = cargo sem acesso). */
   handover?: WeightHandoverView | null;
+  /** Fecho excepcional sem pesagem (só para a gestão de encomendas; ausente em backends antigos). */
+  exceptionalClose?: WeightExceptionalClose | null;
 };
 
 export type HandoverChoice = "DELIVERY" | "STORE_PICKUP";
@@ -668,6 +671,7 @@ const OPERATION_LABELS: Record<WeightOperation, string> = {
   RESOLVE_COURIER_SHORTFALL: "Resolver faltas de dinheiro do estafeta",
   REGENERATE_PICKUP_CODE: "Gerar um código de levantamento novo (a pedido do cliente)",
   NOTIFY_ARRIVAL: "Avisar o cliente da chegada, do peso e do valor",
+  CLOSE_WITHOUT_WEIGHING: "Fechar uma entrega já feita sem pesagem",
 };
 
 /** Etiqueta da operação; uma operação nova do backend usa o texto que o backend enviou. */
@@ -1617,6 +1621,14 @@ export function weightArrivalNoticePath(orderId: string | number) {
   return `${WEIGHT_API}/orders/${idOrThrow(orderId)}/arrival-notice`;
 }
 
+/** Fechar, com motivo, uma entrega já feita que nunca foi pesada (só SUPER_ADMIN) — POST {reason}. */
+export function weightCloseWithoutWeighingPath(orderId: string | number) {
+  return `${WEIGHT_API}/orders/${idOrThrow(orderId)}/close-without-weighing`;
+}
+
+/** available: esta pessoa pode fechar agora; closedAt null = nunca foi fechada sem pesagem. */
+export type WeightExceptionalClose = { available: boolean; closedAt: string | null; closedBy: string | null; reason: string | null };
+
 export type WeightArrivalNoticeResult = { orderId: number; sent: boolean; notifiedAt: string | null };
 
 export function handoverChoiceLabel(choice: HandoverChoice | null | undefined) {
@@ -1637,9 +1649,9 @@ function capitalize(value: string) {
 const BEFORE_ARRIVAL = new Set(["CREATED", "UNDER_REVIEW", "QUOTED", "APPROVED", "PENDING_PAYMENT", "PAID", "TO_PURCHASE", "PURCHASED", "ORDERED", "IN_TRANSIT"]);
 
 /** Os cinco passos, pela ordem em que acontecem. Vazio quando o cargo não os pode ver. */
-export function handoverSteps(view: Pick<WeightOrderView, "handover" | "delivery" | "packageCount" | "orderCancelled">): HandoverStep[] {
+export function handoverSteps(view: Pick<WeightOrderView, "handover" | "exceptionalClose" | "delivery" | "packageCount" | "orderCancelled">): HandoverStep[] {
   const handover = view.handover;
-  if (!handover || view.orderCancelled) return [];
+  if (!handover || view.orderCancelled || view.exceptionalClose?.closedAt) return [];
   const status = view.delivery?.orderStatus ?? null;
   const early = status !== null && BEFORE_ARRIVAL.has(status);
   const arrived = status === "ARRIVED";

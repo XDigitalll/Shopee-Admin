@@ -263,7 +263,7 @@ export function ProductsListView() {
       {/* Toast */}
       {toast && (
         <div
-          className="fixed bottom-6 right-6 z-50 rounded-2xl px-5 py-3 text-sm font-semibold shadow-xl"
+          className="fixed bottom-6 right-6 z-[120] rounded-2xl px-5 py-3 text-sm font-semibold shadow-xl"
           style={{
             background: toast.type === "ok" ? "#D1FAE5" : "#FEE2E2",
             color: toast.type === "ok" ? "#065F46" : "#991B1B",

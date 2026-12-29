@@ -3,6 +3,7 @@
 /* eslint-disable @next/next/no-img-element -- miniaturas de imagens do Supabase/URLs externas. */
 
 import { useEffect, useState } from "react";
+import { AdminFeedbackDock } from "@/components/admin/feedback-state";
 import { BannerForm } from "@/components/admin/banners/banner-form";
 import { adminApiFetch } from "@/lib/admin/api-client";
 import * as bannerRules from "@/lib/admin/banner-presentation";
@@ -220,16 +221,10 @@ export default function BannersPage() {
         </div>
       </section>
 
-      {error && (
-        <div className="rounded-[24px] border border-[rgba(232,67,26,0.18)] bg-[rgba(232,67,26,0.08)] px-5 py-4 text-sm text-[var(--color-danger)]">
-          {error}
-        </div>
-      )}
-      {success && !session && (
-        <div className="rounded-[24px] border border-[rgba(22,101,52,0.14)] bg-[rgba(22,163,74,0.08)] px-5 py-4 text-sm text-[#166534]">
-          {success}
-        </div>
-      )}
+      <AdminFeedbackDock
+        feedback={error ? { tone: "error", message: error } : success && !session ? { tone: "success", message: success } : null}
+        onClose={() => (error ? setError("") : setSuccess(""))}
+      />
 
       {session ? (
         <BannerForm

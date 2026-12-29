@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 
 import { CancelReasonField, validateCancelReason } from "@/components/admin/cancel-reason-field";
-import { AdminConfirmDialog, AdminSectionSkeleton } from "@/components/admin/feedback-state";
+import { AdminConfirmDialog, AdminFeedbackDock, AdminSectionSkeleton } from "@/components/admin/feedback-state";
 import { WhatsAppPhone } from "@/components/admin/whatsapp-link";
 import { useAdminLiveRefresh } from "@/hooks/use-admin-live-refresh";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
@@ -986,7 +986,7 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
     <div className="space-y-6">
       {clarificationToast ? (
         <div
-          className="fixed bottom-6 right-6 z-[60] rounded-2xl px-5 py-3 text-sm font-semibold shadow-xl"
+          className="fixed bottom-6 right-6 z-[120] rounded-2xl px-5 py-3 text-sm font-semibold shadow-xl"
           style={{ background: "#D1FAE5", color: "#065F46" }}
           role="status"
           aria-live="polite"
@@ -1046,11 +1046,11 @@ export function ExternalOrderQuoteView({ orderId }: { orderId: string }) {
         </div>
       </section>
 
-      {error ? (
-        <div className="rounded-[24px] border border-[rgba(232,67,26,0.18)] bg-[rgba(232,67,26,0.08)] px-5 py-4 text-sm text-[var(--color-danger)]">
-          {error}
-        </div>
-      ) : null}
+      {/* A janela de envio já mostra o próprio erro: não se repete por cima. */}
+      <AdminFeedbackDock
+        feedback={error && !(quoteSendOpen && error === quoteSendError) ? { tone: "error", message: error } : null}
+        onClose={() => setError("")}
+      />
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
         <div className="space-y-6">

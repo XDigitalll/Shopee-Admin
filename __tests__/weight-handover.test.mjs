@@ -15,7 +15,7 @@ register(
     `),
 );
 
-const { handoverChoiceLabel, handoverSteps, noticeStatus, weightArrivalNoticePath } = await import("../lib/admin/weight-billing.ts");
+const { handoverChoiceLabel, handoverSteps, noticeStatus, weightArrivalNoticePath, weightCloseWithoutWeighingPath } = await import("../lib/admin/weight-billing.ts");
 const { resolveWeightBackendPath } = await import("../lib/admin/weight-proxy.ts");
 const { getAvailableOrderActions, getOrderActionHint } = await import("../lib/admin/order-actions.ts");
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
@@ -76,7 +76,19 @@ test("encomenda por peso na sede: nenhum botao a marca como pronta; as antigas f
 test("painel: escritas so por billingWrite e presente nas duas paginas", () => {
   const panel = read("components/admin/weight/weight-handover-panel.tsx");
   assert.doesNotMatch(panel, /adminApiFetch|Idempotency-Key/);
-  assert.equal((panel.match(/billingWrite(<[^>]*>)?\(/g) ?? []).length, 2);
+  assert.equal((panel.match(/billingWrite(<[^>]*>)?\(/g) ?? []).length, 3);
   assert.match(read("components/admin/weight/weight-order-view.tsx"), /<WeightHandoverPanel view=\{view\}/);
   assert.match(read("components/admin/order-detail-view.tsx"), /weightBilled \? <OrderWeightHandover/);
+});
+
+test("fecho excepcional sem pesagem: caminho fechado, so com autorizacao do backend e com motivo", () => {
+  assert.equal(weightCloseWithoutWeighingPath(66), "/api/admin/weight/orders/66/close-without-weighing");
+  assert.equal(resolveWeightBackendPath("POST", ["orders", "66", "close-without-weighing"]), "/admin/weight/orders/66/close-without-weighing");
+  assert.equal(resolveWeightBackendPath("GET", ["orders", "66", "close-without-weighing"]), null);
+  const closed = { exceptionalClose: { available: false, closedAt: "2026-12-29T15:00:00", closedBy: "x", reason: "motivo" } };
+  assert.deepEqual(handoverSteps(view("DELIVERED", {}, closed)), [], "fechada sem pesagem: ja nao pede a pesagem");
+  assert.equal(states(view("OUT_FOR_DELIVERY", {}, { exceptionalClose: { available: true, closedAt: null } })).weigh, "todo");
+  const panel = read("components/admin/weight/weight-handover-panel.tsx");
+  assert.match(panel, /exceptional\?\.available \? \(/);
+  assert.match(panel, /name: "reason", label: "Motivo", kind: "textarea", required: true/);
 });

@@ -619,7 +619,7 @@ export function PaySuiteTransactionsView() {
 
       {/* Action feedback toast */}
       {actionFeedback ? (
-        <div className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] px-5 py-3 text-sm font-semibold text-[#166534] shadow-lg">
+        <div className="fixed bottom-6 left-1/2 z-[120] -translate-x-1/2 rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] px-5 py-3 text-sm font-semibold text-[#166534] shadow-lg">
           {actionFeedback}
           <button type="button" onClick={() => setActionFeedback(null)} className="ml-3 underline">OK</button>
         </div>

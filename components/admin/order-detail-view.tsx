@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { useAdminLiveRefresh } from "@/hooks/use-admin-live-refresh";
-import { AdminConfirmDialog, AdminSectionSkeleton } from "@/components/admin/feedback-state";
+import { AdminConfirmDialog, AdminFeedbackDock, AdminSectionSkeleton } from "@/components/admin/feedback-state";
 import { CancelReasonField, validateCancelReason } from "@/components/admin/cancel-reason-field";
 import { OrderProductsPanel } from "@/components/admin/billing/order-products-panel";
 import { WhatsAppPhone } from "@/components/admin/whatsapp-link";
@@ -932,17 +932,10 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
         </div>
       </section>
 
-      {error ? (
-        <div className="rounded-[24px] border border-[rgba(232,67,26,0.18)] bg-[rgba(232,67,26,0.08)] px-5 py-4 text-sm text-[var(--color-danger)]">
-          {error}
-        </div>
-      ) : null}
-
-      {statusMessage ? (
-        <div className="rounded-[24px] border border-[#B7DFC4] bg-[#F1FBF4] px-5 py-4 text-sm text-[#14532D]">
-          {statusMessage}
-        </div>
-      ) : null}
+      <AdminFeedbackDock
+        feedback={error ? { tone: "error", message: error } : statusMessage ? { tone: "success", message: statusMessage } : null}
+        onClose={() => (error ? setError("") : setStatusMessage(""))}
+      />
 
       {detail.needsCustomerCorrection ? (
         <div className="rounded-[24px] border border-[#F1D7A8] bg-[#FFF5D8] px-5 py-4 text-sm text-[#7A5712]">
