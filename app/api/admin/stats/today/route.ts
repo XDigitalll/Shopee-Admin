@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { fetchActiveDeliveryOrders, fetchPendingDeliveryOrders } from "@/app/api/admin/delivery/_shared";
 import { fetchBackend, parseBackendJson, relayAuthFailure } from "@/app/api/admin/_utils";
+import { formatMoney } from "@/lib/admin/format";
 import type { TodayStatsResponse } from "@/lib/admin/types";
 
 type BackendDashboard = {
@@ -10,7 +11,8 @@ type BackendDashboard = {
   paidOrdersToday?: number;
   todaySales?: number;
   weeklySales?: number;
-  todayEstimatedMargin?: number;
+  todayWeightReceived?: number | null;
+  weightUnreconciled?: number | null;
   internalUnderReviewOrders?: number | null;
   internalPendingPaymentOrders?: number | null;
   externalOperationalOrders?: number | null;
@@ -66,14 +68,6 @@ function getManualPaymentCount(payload: ManualPaymentQueueSummary | null) {
     numberFrom(payload?.suspicious) +
     numberFrom(payload?.suspiciousCount)
   );
-}
-
-function computeDelta(current: number, baseline: number) {
-  if (!baseline) {
-    return current > 0 ? 100 : 0;
-  }
-
-  return Number(((current / baseline) * 100).toFixed(1));
 }
 
 async function getManualPaymentBadge(request: NextRequest) {
@@ -184,7 +178,7 @@ export async function GET(request: NextRequest) {
   const todayOrders = Number(payload.todayOrders ?? 0);
   const paidOrdersToday = Number(payload.paidOrdersToday ?? 0);
   const todaySales = Number(payload.todaySales ?? 0);
-  const todayMargin = Number(payload.todayEstimatedMargin ?? 0);
+  const weightUnreconciled = Number(payload.weightUnreconciled ?? 0);
 
   const result: TodayStatsResponse = {
     metrics: [
@@ -193,29 +187,37 @@ export async function GET(request: NextRequest) {
         label: "Pedidos hoje",
         value: todayOrders,
         icon: "orders",
-        delta: computeDelta(todayOrders, Number(payload.totalOrders ?? 0)),
+        helper: `${Number(payload.totalOrders ?? 0)} desde o início`,
       },
       {
         id: "paidOrders",
         label: "Pagamentos confirmados",
         value: paidOrdersToday,
         icon: "wallet",
-        delta: computeDelta(paidOrdersToday, todayOrders),
+        helper: "Encomendas pagas hoje",
       },
       {
         id: "todayRevenue",
         label: "Receita de hoje",
         value: todaySales,
         icon: "chart",
-        delta: computeDelta(todaySales, Number(payload.weeklySales ?? 0)),
+        helper: `Encomendas, sem o peso. Últimos 7 dias: ${formatMoney(payload.weeklySales)}`,
       },
-      {
-        id: "margin",
-        label: "Margem estimada",
-        value: todayMargin,
-        icon: "shield",
-        delta: computeDelta(todayMargin, todaySales),
-      },
+      // O peso é pago à parte e nunca está na receita. Um backend antigo não traz o valor: então não há cartão.
+      ...(payload.todayWeightReceived == null
+        ? []
+        : [
+            {
+              id: "weightRevenueToday",
+              label: "Peso recebido hoje",
+              value: Number(payload.todayWeightReceived),
+              icon: "box",
+              helper:
+                weightUnreconciled > 0
+                  ? `Já conferido. Por conferir: ${formatMoney(weightUnreconciled)}`
+                  : "Já conferido. Nada por conferir",
+            },
+          ]),
     ],
     badges,
   };

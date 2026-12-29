@@ -14,8 +14,8 @@ import {
 } from "@/lib/admin/weight-finance";
 
 type BackendStats = {
-  todayRevenue?: number;
   period?: Partial<FinancePeriodTotals> | null;
+  today?: Partial<FinancePeriodTotals> | null;
 };
 
 type BackendTransaction = {
@@ -65,7 +65,7 @@ export async function GET(request: NextRequest) {
       ? []
       : [
           "",
-          "Cobranca por peso (nao incluida na receita)",
+          "Cobranca por peso (fora da receita das encomendas)",
           "No periodo,Valor",
           ...weightPeriodRows(weight).map((row) => `${escapeCsv(row.label)},${escapeCsv(row.amount)}`),
           "Situacao actual,Valor",
@@ -89,7 +89,8 @@ export async function GET(request: NextRequest) {
         ];
 
   const totals = financePeriodTotals(stats.period);
-  if (!totals) {
+  const today = financePeriodTotals(stats.today);
+  if (!totals || !today) {
     return jsonError("Nao foi possivel obter os totais deste periodo. Tenta novamente.", 502);
   }
 
@@ -98,12 +99,17 @@ export async function GET(request: NextRequest) {
     ["Receita do periodo", totals.revenue],
     ["Taxas PaySuite", totals.providerFees],
     ["Devolucoes de produtos", totals.refunds],
-    ["Receita liquida", totals.netRevenue],
+    ["Receita liquida das encomendas", totals.netRevenue],
+    ["Peso recebido e conferido", totals.weightReceived],
+    ["Peso devolvido", totals.weightRefunded],
+    ["Total recebido (encomendas + peso)", totals.totalNet],
     ["Pedidos pagos", totals.orders],
-    ["Comissoes", totals.commission],
-    ["Entregas", totals.delivery],
+    ["Loja local", totals.internalSales],
+    ["Encomendas externas", totals.externalSales],
+    ["Taxas de entrega marcadas (cobradas a parte)", totals.delivery],
     ["Devolucoes de taxas de entrega (cobradas a parte)", totals.deliveryRefunds],
-    ["Receita hoje", Number(stats.todayRevenue ?? 0)],
+    ["Receita de hoje (encomendas)", today.revenue],
+    ["Peso recebido hoje", today.weightReceived],
   ];
 
   const lines = [

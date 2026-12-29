@@ -47,23 +47,18 @@ test("estado das transacções: confirmado aparece como pago", () => {
   for (const [s, label] of [["FAILED", "Falhado"], ["COD_NOT_COLLECTED", "Falhado"], ["CANCELLED", "Cancelado"], ["AMOUNT_MISMATCH", "Por rever"], ["LATE_PAYMENT", "Por rever"]]) {
     assert.equal(financeTransactionLabel(financeTransactionStatus(s)), label);
   }
-  for (const route of ["overview", "transactions"]) {
-    assert.match(read(`app/api/admin/finance/${route}/route.ts`), /status: financeTransactionStatus\(tx\.status\)/);
-  }
+  assert.match(read("app/api/admin/finance/overview/route.ts"), /status: financeTransactionStatus\(tx\.status\)/);
 });
 
 test("encomendas canceladas não são pagamentos pendentes", () => {
-  for (const route of ["overview", "kpis"]) {
-    const source = read(`app/api/admin/finance/${route}/route.ts`);
-    assert.match(source, /cancelledOrders: Number\(k(pis)?\.cancelledOrdersCount \?\? 0\)/);
-    assert.doesNotMatch(source, /pendingPaymentsCount/);
-  }
+  const source = read("app/api/admin/finance/overview/route.ts");
+  assert.match(source, /cancelledOrders: Number\(kpis\.cancelledOrdersCount \?\? 0\)/);
+  assert.doesNotMatch(source, /pendingPaymentsCount/);
 });
 
-test("só consulta, e a receita nunca soma o peso", () => {
+test("só consulta, e um peso ilegível nunca é omitido em silêncio", () => {
   const route = read("app/api/admin/finance/weight/route.ts");
   assert.doesNotMatch(route, /export async function (POST|PUT|PATCH|DELETE)\(/);
-  assert.doesNotMatch(read("app/api/admin/finance/overview/route.ts"), /weight/i);
   for (const name of ["export", "statement"]) {
     const source = read(`app/api/admin/finance/${name}/route.ts`);
     assert.match(source, /!weight\.visible/);
@@ -75,12 +70,28 @@ test("só consulta, e a receita nunca soma o peso", () => {
 test("período: totais do bloco do backend, nunca os totais desde o início", () => {
   assert.equal(financePeriodTitle("quarter"), "Últimos 3 meses");
   assert.equal(financePeriodTotals(undefined), null);
-  const totals = financePeriodTotals({ revenue: "1000.00", providerFees: 20, refunds: 100, netRevenue: 880 });
+  const raw = { revenue: "1000.00", providerFees: 20, refunds: 100, netRevenue: 880, weightReceived: 500, weightRefunded: 50, weightBalance: 450, totalNet: 1330 };
+  const totals = financePeriodTotals(raw);
   assert.deepEqual([totals.revenue, totals.netRevenue, totals.orders], [1000, 880, 0]);
+  assert.deepEqual([totals.weightBalance, totals.totalNet], [450, 1330]);
+  assert.equal(financePeriodTotals({ ...raw, totalNet: undefined }), null, "um backend antigo não dá um total sem o peso");
   for (const name of ["export", "statement"]) {
     const source = read(`app/api/admin/finance/${name}/route.ts`);
     assert.doesNotMatch(source, /totalRevenue|totalCommission|totalDelivery|admin\/dashboard/);
     assert.match(source, /totals\.netRevenue/);
   }
   assert.match(read("components/admin/finance-view.tsx"), /<MetricCards data=\{periodTotals\}/);
+});
+
+test("a taxa do site e a margem estimada já não existem em Finanças nem no painel", () => {
+  const files = [
+    "components/admin/finance-view.tsx",
+    "components/admin/dashboard-view.tsx",
+    "app/api/admin/stats/today/route.ts",
+    "lib/admin/finance-period.ts",
+    ...["overview", "statement", "export"].map((name) => `app/api/admin/finance/${name}/route.ts`),
+  ];
+  for (const file of files) {
+    assert.doesNotMatch(read(file), /comiss|commission|taxa do site|siteTax|margem|margin(?!-)\b(?!:)/i, file);
+  }
 });

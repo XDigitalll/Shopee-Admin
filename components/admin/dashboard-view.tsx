@@ -10,7 +10,6 @@ import { adminApiFetch } from "@/lib/admin/api-client";
 import {
   formatDate,
   formatMoney,
-  formatRelativePercent,
   humanizeOrderStatus,
 } from "@/lib/admin/format";
 import { MODULE_METADATA, type AdminModule } from "@/lib/admin/roles";
@@ -23,7 +22,6 @@ import type {
 } from "@/lib/admin/types";
 import {
   ArrowRightIcon,
-  ArrowUpIcon,
   getModuleIcon,
 } from "@/components/admin/icons";
 
@@ -177,22 +175,19 @@ function MetricCards({ data }: { data: TodayStatsResponse | null }) {
           return (
             <article key={metric.id} className="admin-card p-5">
               <div className="flex items-start justify-between gap-3">
-                <div>
+                <div className="min-w-0">
                   <p className="text-sm text-[var(--color-text-secondary)]">{metric.label}</p>
-                  <h3 className="mt-3 font-[family-name:var(--font-sora)] text-3xl font-semibold text-[var(--color-text-primary)]">
-                    {metric.id.includes("Revenue") || metric.id === "margin"
+                  <h3 className="mt-3 font-[family-name:var(--font-sora)] text-2xl font-semibold text-[var(--color-text-primary)]">
+                    {metric.id.includes("Revenue")
                       ? formatMoney(metric.value)
                       : new Intl.NumberFormat("pt-PT").format(metric.value)}
                   </h3>
                 </div>
-                <div className="rounded-2xl bg-[rgba(232,67,26,0.1)] p-3 text-[var(--color-danger)]">
+                <div className="shrink-0 rounded-2xl bg-[rgba(232,67,26,0.1)] p-3 text-[var(--color-danger)]">
                   <Icon className="h-5 w-5" />
                 </div>
               </div>
-              <div className="mt-4 inline-flex items-center gap-2 rounded-full bg-[rgba(22,163,74,0.12)] px-3 py-1 text-sm font-medium text-[var(--color-success)]">
-                <ArrowUpIcon className="h-4 w-4" />
-                {formatRelativePercent(metric.delta)}
-              </div>
+              <p className="mt-4 text-xs font-medium text-[var(--color-text-secondary)]">{metric.helper}</p>
             </article>
           );
         })}

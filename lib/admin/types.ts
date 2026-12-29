@@ -17,7 +17,8 @@ export type AdminMetric = {
   label: string;
   value: number;
   icon: string;
-  delta: number;
+  /** Frase curta por baixo do número. */
+  helper: string;
 };
 
 export type TodayStatsResponse = {

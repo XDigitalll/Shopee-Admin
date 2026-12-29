@@ -36,7 +36,7 @@ function Rows({ title, rows }: { title: string; rows: WeightFinanceRow[] }) {
 }
 
 /**
- * Fase 3.13: o dinheiro do peso, separado da receita das encomendas (que nunca o inclui). Desaparece só com a cobrança
+ * Fase 3.13: o dinheiro do peso, separado da receita das encomendas (que nunca o inclui); os cartões do topo juntam os dois no total. Desaparece só com a cobrança
  * desligada e sem nenhum movimento de peso.
  */
 export function WeightFinanceSection({ period }: { period: string }) {
@@ -48,7 +48,7 @@ export function WeightFinanceSection({ period }: { period: string }) {
   return (
     <Section
       title="Cobrança por peso"
-      description="Dinheiro do peso, pago à parte. Não está incluído na receita nem nos outros totais desta página."
+      description="Dinheiro do peso, pago à parte pelo cliente. Não entra na receita das encomendas; só se junta no total recebido."
     >
       {data ? (
         <div className="space-y-6">

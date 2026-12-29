@@ -10,16 +10,14 @@ import {
 } from "@/lib/admin/weight-finance";
 
 type BackendStats = {
-  todayRevenue?: number;
   period?: Partial<FinancePeriodTotals> | null;
+  today?: Partial<FinancePeriodTotals> | null;
 };
 
 type BackendCostBreakdown = {
-  totalSiteTax?: number;
-  totalExternalCommission?: number;
-  totalInsurance?: number;
+  totalShipping?: number;
   totalCustoms?: number;
-  totalOperationalCost?: number;
+  totalInsurance?: number;
 };
 
 function money(value: number) {
@@ -57,7 +55,8 @@ export async function GET(request: NextRequest) {
     : {};
 
   const totals = financePeriodTotals(stats.period);
-  if (!totals) {
+  const today = financePeriodTotals(stats.today);
+  if (!totals || !today) {
     return jsonError("Nao foi possivel obter os totais deste periodo. Tenta novamente.", 502);
   }
 
@@ -68,7 +67,7 @@ export async function GET(request: NextRequest) {
     : !weight.visible
       ? ""
       : `<h2 class="section-title">Cobrança por peso</h2>
-      <p>Pago à parte. Não está incluído na receita.</p>
+      <p>Pago à parte. Não está na receita; só entra no total recebido.</p>
       <table>
         <tbody>
           <tr><th colspan="2">No período (${financePeriodLabel(period)})</th></tr>
@@ -110,20 +109,16 @@ export async function GET(request: NextRequest) {
           <strong>${money(totals.revenue)}</strong>
         </div>
         <div class="card">
-          <p>Comissoes</p>
-          <strong>${money(totals.commission)}</strong>
+          <p>Receita líquida</p>
+          <strong>${money(totals.netRevenue)}</strong>
         </div>
         <div class="card">
-          <p>Delivery</p>
-          <strong>${money(totals.delivery)}</strong>
+          <p>Saldo da cobrança por peso</p>
+          <strong>${money(totals.weightBalance)}</strong>
         </div>
         <div class="card">
-          <p>Vendas internas</p>
-          <strong>${money(totals.internalSales)}</strong>
-        </div>
-        <div class="card">
-          <p>Vendas externas</p>
-          <strong>${money(totals.externalSales)}</strong>
+          <p>Total recebido (encomendas + peso)</p>
+          <strong>${money(totals.totalNet)}</strong>
         </div>
       </div>
 
@@ -134,16 +129,37 @@ export async function GET(request: NextRequest) {
           ${metricRow("Receita do período", money(totals.revenue))}
           ${metricRow("Taxas PaySuite", money(0 - totals.providerFees))}
           ${metricRow("Devoluções de produtos", money(0 - totals.refunds))}
-          ${metricRow("Receita líquida", money(totals.netRevenue))}
-          ${metricRow("Devoluções de taxas de entrega (cobradas à parte)", money(totals.deliveryRefunds))}
-          ${metricRow("Receita de hoje", money(Number(stats.todayRevenue ?? 0)))}
-          ${metricRow("Margem estimada", money(totals.estimatedMargin))}
-          ${metricRow("Taxa do site", money(Number(costs.totalSiteTax ?? 0)))}
-          ${metricRow("Delivery", money(totals.delivery))}
-          ${metricRow("Comissao externa", money(Number(costs.totalExternalCommission ?? 0)))}
-          ${metricRow("Seguro e risco", money(Number(costs.totalInsurance ?? 0)))}
-          ${metricRow("Alfandegas", money(Number(costs.totalCustoms ?? 0)))}
-          ${metricRow("Taxa das alfândegas sul-africana", money(Number(costs.totalOperationalCost ?? 0)))}
+          ${metricRow("Receita líquida das encomendas", money(totals.netRevenue))}
+          ${metricRow("Peso recebido e conferido", money(totals.weightReceived))}
+          ${metricRow("Peso devolvido", money(0 - totals.weightRefunded))}
+          ${metricRow("Total recebido (encomendas + peso)", money(totals.totalNet))}
+        </tbody>
+      </table>
+
+      <h2 class="section-title">De onde vem a receita</h2>
+      <table>
+        <tbody>
+          ${metricRow("Loja local", money(totals.internalSales))}
+          ${metricRow("Encomendas externas", money(totals.externalSales))}
+          ${metricRow("Receita de hoje (encomendas)", money(today.revenue))}
+          ${metricRow("Peso recebido hoje", money(today.weightReceived))}
+        </tbody>
+      </table>
+
+      <h2 class="section-title">Custos já incluídos na receita das encomendas externas</h2>
+      <table>
+        <tbody>
+          ${metricRow("Entrega da loja oficial e envio", money(Number(costs.totalShipping ?? 0)))}
+          ${metricRow("Alfândegas", money(Number(costs.totalCustoms ?? 0)))}
+          ${metricRow("Reserva para devoluções e perdas", money(Number(costs.totalInsurance ?? 0)))}
+        </tbody>
+      </table>
+
+      <h2 class="section-title">Taxas de entrega (cobradas à parte)</h2>
+      <table>
+        <tbody>
+          ${metricRow("Taxas de entrega marcadas", money(totals.delivery))}
+          ${metricRow("Devoluções de taxas de entrega", money(totals.deliveryRefunds))}
         </tbody>
       </table>
       ${weightHtml}
