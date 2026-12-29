@@ -108,6 +108,7 @@ test("proxy da cobranca por peso: so os GET aprovados (fase 0 e faltas do estafe
     ["settlement-reviews/pending", "/admin/weight/settlement-reviews/pending"],
     ["payments/pending", "/admin/weight/payments/pending"],
     ["charges/overdue", "/admin/weight/charges/overdue"],
+    ["open-orders", "/admin/weight/open-orders"],
   ];
   for (const [path, backend] of allowed) {
     assert.equal(resolveWeightBackendPath("GET", seg(path)), backend, path);
@@ -354,7 +355,7 @@ test("apoio e gestor de entregas nao abrem as tarifas", () => {
 
 test("menu: entrada Cobranca por peso ligada ao modulo geral (sem estafeta)", () => {
   const sidebar = read("components/admin/admin-sidebar/index.tsx");
-  assert.match(sidebar, /\{ module: "weightBilling", label: "Cobrança por peso", href: "\/admin\/weight", icon: BoxIcon \}/);
+  assert.match(sidebar, /\{ module: "weightBilling", label: "Cobrança por peso", href: "\/admin\/weight", icon: BoxIcon, counterKey: "weight" \}/);
   assert.doesNotMatch(sidebar, /module: "weightOrder"/);
   assert.doesNotMatch(sidebar, /module: "weightRates"/);
 });

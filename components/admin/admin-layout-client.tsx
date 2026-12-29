@@ -5,9 +5,14 @@ import { useRef, useState } from "react";
 
 import { AdminAuthProvider } from "@/components/admin/admin-auth-provider";
 import { AdminShell } from "@/components/admin/admin-shell";
+import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { useAdminLiveRefresh } from "@/hooks/use-admin-live-refresh";
 import { adminApiFetch } from "@/lib/admin/api-client";
+import { increasedNews, type NewsKey } from "@/lib/admin/news";
+import { canPerform } from "@/lib/admin/permissions";
+import { emitAdminDataChanged } from "@/lib/admin/realtime";
 import type { TodayStatsResponse } from "@/lib/admin/types";
+import { WEIGHT_OVERDUE_READERS, weightOpenOrdersPath, weightOrdersNeedingTeam, type WeightOpenOrderView } from "@/lib/admin/weight-billing";
 
 const emptyCounters = {
   orders: 0,
@@ -18,136 +23,127 @@ const emptyCounters = {
   prepareProductCount: 0,
   internalOrdersNeedingAction: 0,
   internalCodPrepareCount: 0,
+  weight: 0,
+};
+
+const NEWS_VISIBLE_MS = 15_000;
+
+const NEWS: Record<NewsKey, { title: string; text: (count: number) => string; href: string; action: string }> = {
+  payments: {
+    title: "Novo pagamento manual",
+    text: (count) => `${count} comprovativo(s) aguardam validação.`,
+    href: "/admin/payments?queue=SUBMITTED",
+    action: "Abrir validação",
+  },
+  weight: {
+    title: "Encomenda por peso à espera",
+    text: (count) => `${count} encomenda(s) por pesar ou com o cliente por avisar.`,
+    href: "/admin/weight",
+    action: "Abrir cobrança por peso",
+  },
+  quotes: {
+    title: "Novo pedido por cotar",
+    text: (count) => `${count} pedido(s) externo(s) aguardam cotação.`,
+    href: "/admin/external-quotes",
+    action: "Abrir cotações",
+  },
+  internalCodPrepareCount: {
+    title: "Novo pedido COD interno para preparar",
+    text: (count) => `${count} pedido(s) COD interno(s) aguardam preparação.`,
+    href: "/admin/orders?status=EXECUTION&type=INTERNAL",
+    action: "Abrir pedidos internos",
+  },
+  orders: {
+    title: "Novo pedido para tratar",
+    text: (count) => `${count} pedido(s) aguardam a equipa.`,
+    href: "/admin/orders",
+    action: "Abrir pedidos",
+  },
 };
 
 function InnerLayout({ children }: { children: React.ReactNode }) {
+  const { effectiveRole, profile } = useAdminAuth();
   const [counters, setCounters] = useState(emptyCounters);
-  const [paymentNotice, setPaymentNotice] = useState<{ count: number; id: number } | null>(null);
-  const [codNotice, setCodNotice] = useState<{ count: number; id: number } | null>(null);
-  const previousPaymentsRef = useRef<number | null>(null);
-  const previousCodPrepareRef = useRef<number | null>(null);
-  const noticeTimerRef = useRef<number | null>(null);
-  const codNoticeTimerRef = useRef<number | null>(null);
+  const [news, setNews] = useState<NewsKey[]>([]);
+  const previousRef = useRef<typeof emptyCounters | null>(null);
+  const timersRef = useRef(new Map<NewsKey, number>());
+  const canSeeWeight = canPerform(profile, WEIGHT_OVERDUE_READERS);
 
-  function notifyManualPayment(count: number) {
-    setPaymentNotice({ count, id: Date.now() });
+  function closeNews(key: NewsKey) {
+    window.clearTimeout(timersRef.current.get(key));
+    timersRef.current.delete(key);
+    setNews((current) => current.filter((item) => item !== key));
+  }
 
-    if (noticeTimerRef.current) {
-      window.clearTimeout(noticeTimerRef.current);
-    }
-    noticeTimerRef.current = window.setTimeout(() => setPaymentNotice(null), 10_000);
-
-    try {
-      const audio = new Audio("data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA=");
-      void audio.play().catch(() => null);
-    } catch {}
+  function openNews(key: NewsKey, count: number) {
+    window.clearTimeout(timersRef.current.get(key));
+    timersRef.current.set(key, window.setTimeout(() => closeNews(key), NEWS_VISIBLE_MS));
+    setNews((current) => [key, ...current.filter((item) => item !== key)]);
 
     if (typeof Notification !== "undefined" && Notification.permission === "granted") {
       try {
-        new Notification("Novo pagamento manual", {
-          body: `${count} comprovativo(s) aguardam validacao.`,
-          tag: "manual-payment-submitted",
-        });
+        new Notification(NEWS[key].title, { body: NEWS[key].text(count), tag: `admin-news-${key}` });
       } catch {}
     }
   }
 
-  function notifyInternalCod(count: number) {
-    setCodNotice({ count, id: Date.now() });
-
-    if (codNoticeTimerRef.current) {
-      window.clearTimeout(codNoticeTimerRef.current);
-    }
-    codNoticeTimerRef.current = window.setTimeout(() => setCodNotice(null), 10_000);
-
-    if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-      try {
-        new Notification("Novo pedido COD interno para preparar", {
-          body: `${count} pedido(s) COD interno(s) aguardam preparacao.`,
-          tag: "internal-cod-prepare",
-        });
-      } catch {}
-    }
-  }
-
+  // Uma falha não apaga os contadores: ficam os últimos conhecidos e o próximo ciclo tenta de novo.
   async function loadCounters() {
-    try {
-      const payload = await adminApiFetch<TodayStatsResponse>("/api/admin/stats/today");
-      const nextPayments = Number(payload.badges.payments ?? 0);
-      const nextCodPrepare = Number(payload.badges.internalCodPrepareCount ?? 0);
-      const previousPayments = previousPaymentsRef.current;
-      const previousCodPrepare = previousCodPrepareRef.current;
-      if (previousPayments !== null && nextPayments > previousPayments) {
-        notifyManualPayment(nextPayments);
-      }
-      if (previousCodPrepare !== null && nextCodPrepare > previousCodPrepare) {
-        notifyInternalCod(nextCodPrepare);
-      }
-      previousPaymentsRef.current = nextPayments;
-      previousCodPrepareRef.current = nextCodPrepare;
-      setCounters({ ...emptyCounters, ...payload.badges });
-    } catch {
-      setCounters(emptyCounters);
-    }
+    const [stats, weightOrders] = await Promise.all([
+      adminApiFetch<TodayStatsResponse>("/api/admin/stats/today?only=badges"),
+      canSeeWeight ? adminApiFetch<WeightOpenOrderView[]>(weightOpenOrdersPath).catch(() => null) : null,
+    ]);
+    const previous = previousRef.current;
+    const next = {
+      ...emptyCounters,
+      ...stats.badges,
+      // NaN = ainda desconhecido (falhou logo a primeira leitura): não mostra número nem conta como subida.
+      weight: weightOrders ? weightOrdersNeedingTeam(weightOrders) : previous?.weight ?? Number.NaN,
+    };
+    previousRef.current = next;
+    setCounters(next);
+    const increased = increasedNews(previous, next);
+    for (const key of increased) openNews(key, next[key]);
+    // As listas abertas (pedidos, cotações, peso) actualizam-se com o aviso, sem esperar pelo próximo ciclo delas.
+    if (increased.length) emitAdminDataChanged();
   }
 
-  useAdminLiveRefresh(loadCounters, { intervalMs: 60_000, minIntervalMs: 30_000 });
+  // Só com o cargo conhecido: antes disso a primeira leitura saía sem as encomendas por peso e dava um aviso falso.
+  useAdminLiveRefresh(loadCounters, { fast: true, enabled: Boolean(effectiveRole) });
 
   return (
     <>
       <AdminShell counters={counters}>{children}</AdminShell>
-      {paymentNotice ? (
-        <div className="fixed right-5 top-5 z-[110] w-[min(360px,calc(100vw-2rem))] rounded-[24px] border border-[#86EFAC] bg-[#F0FDF4] p-4 text-[#14532D] shadow-[0_18px_48px_rgba(15,23,42,0.18)]">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <p className="font-[family-name:var(--font-sora)] text-sm font-semibold">Novo pagamento manual</p>
-              <p className="mt-1 text-sm leading-5">
-                {paymentNotice.count} comprovativo(s) aguardam validação.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setPaymentNotice(null)}
-              className="rounded-full px-2 text-lg font-semibold leading-6 text-[#166534] hover:bg-[#DCFCE7]"
-              aria-label="Fechar notificacao"
+      {news.length ? (
+        <div className="fixed right-5 top-5 z-[110] w-[min(360px,calc(100vw-2rem))] space-y-3" role="status">
+          {news.map((key) => (
+            <div
+              key={key}
+              className="rounded-[24px] border border-[#FDBA74] bg-[#FFF7ED] p-4 text-[#7C2D12] shadow-[0_18px_48px_rgba(15,23,42,0.18)]"
             >
-              ×
-            </button>
-          </div>
-          <Link
-            href="/admin/payments?queue=SUBMITTED"
-            onClick={() => setPaymentNotice(null)}
-            className="mt-3 inline-flex rounded-2xl bg-[#166534] px-4 py-2 text-sm font-semibold text-white"
-          >
-            Abrir validação
-          </Link>
-        </div>
-      ) : null}
-      {codNotice ? (
-        <div className="fixed right-5 top-5 z-[110] mt-28 w-[min(360px,calc(100vw-2rem))] rounded-[24px] border border-[#FCA5A5] bg-[#FEF2F2] p-4 text-[#7F1D1D] shadow-[0_18px_48px_rgba(15,23,42,0.18)]">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <p className="font-[family-name:var(--font-sora)] text-sm font-semibold">Novo pedido COD interno para preparar</p>
-              <p className="mt-1 text-sm leading-5">
-                {codNotice.count} pedido(s) COD interno(s) aguardam preparacao.
-              </p>
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="font-[family-name:var(--font-sora)] text-sm font-semibold">{NEWS[key].title}</p>
+                  <p className="mt-1 text-sm leading-5">{NEWS[key].text(counters[key])}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => closeNews(key)}
+                  className="rounded-full px-2 text-lg font-semibold leading-6 hover:bg-[#FFEDD5]"
+                  aria-label={`Fechar aviso: ${NEWS[key].title}`}
+                >
+                  ×
+                </button>
+              </div>
+              <Link
+                href={NEWS[key].href}
+                onClick={() => closeNews(key)}
+                className="mt-3 inline-flex rounded-2xl bg-[#C2410C] px-4 py-2 text-sm font-semibold text-white"
+              >
+                {NEWS[key].action}
+              </Link>
             </div>
-            <button
-              type="button"
-              onClick={() => setCodNotice(null)}
-              className="rounded-full px-2 text-lg font-semibold leading-6 text-[#7F1D1D] hover:bg-[#FEE2E2]"
-              aria-label="Fechar notificacao COD"
-            >
-              ×
-            </button>
-          </div>
-          <Link
-            href="/admin/orders?status=EXECUTION&type=INTERNAL"
-            onClick={() => setCodNotice(null)}
-            className="mt-3 inline-flex rounded-2xl bg-[#B42318] px-4 py-2 text-sm font-semibold text-white"
-          >
-            Abrir pedidos internos
-          </Link>
+          ))}
         </div>
       ) : null}
     </>

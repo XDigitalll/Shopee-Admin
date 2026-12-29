@@ -8,7 +8,7 @@ import { ActionDialog, EmptyNote, Fact, Section, dateTime, money, primaryButton,
 import { ActionError, AdminBanner } from "@/components/admin/feedback-state";
 import { WeightLoadError, WeightLoading, useWeightResource } from "@/components/admin/weight/weight-common";
 import { WeightCustomerMessages } from "@/components/admin/weight/weight-notifications-view";
-import { OverdueCharges, PendingPayments } from "@/components/admin/weight/weight-queues";
+import { OpenWeightOrders, OverdueCharges, PendingPayments } from "@/components/admin/weight/weight-queues";
 import { WeightSwitch } from "@/components/admin/weight/weight-switch-view";
 import { ShortfallList, resolveShortfallDialog } from "@/components/admin/weight/weight-order-view";
 import { WeightTierTable } from "@/components/admin/weight/weight-tier-table";
@@ -63,6 +63,7 @@ export function WeightOverviewView() {
         </p>
       </header>
 
+      {canSeeOverdue ? <OpenWeightOrders /> : null}
       <OpenOrder />
       {canReadRates ? <CurrentRate /> : null}
       {canSeeFinanceQueues ? <PendingPayments /> : null}
@@ -73,12 +74,6 @@ export function WeightOverviewView() {
       {canSeeShortfalls ? <CourierShortfalls canResolve={canResolve} /> : null}
       {isSuperAdmin ? <WeightSwitch /> : null}
       {isSuperAdmin ? <WeightCustomerMessages /> : null}
-
-      <Section title="Filas de trabalho">
-        <EmptyNote>
-          A lista de pacotes por receber chega numa fase seguinte.
-        </EmptyNote>
-      </Section>
     </div>
   );
 }

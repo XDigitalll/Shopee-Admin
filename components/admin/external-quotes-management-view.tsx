@@ -872,10 +872,13 @@ export function ExternalQuotesManagementView() {
                       <span className="text-[var(--color-text-secondary)]">Frete e taxas</span>
                       <strong>{formatMoney(selectedDetail.financialSummary.freightAndTaxes)}</strong>
                     </div>
-                    <div className="flex items-center justify-between gap-3">
-                      <span className="text-[var(--color-text-secondary)]">Comissão</span>
-                      <strong>{formatMoney(selectedDetail.financialSummary.commission)}</strong>
-                    </div>
+                    {/* Já não há taxa do site: só aparece se esta cotação ainda a tiver no total. */}
+                    {selectedDetail.financialSummary.commission > 0 ? (
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-[var(--color-text-secondary)]">Comissão</span>
+                        <strong>{formatMoney(selectedDetail.financialSummary.commission)}</strong>
+                      </div>
+                    ) : null}
                     <div className="flex items-center justify-between gap-3 pt-2">
                       <span className="text-[var(--color-text-secondary)]">Total</span>
                       <strong className="font-[family-name:var(--font-sora)] text-2xl text-[#E8431A]">

@@ -12,8 +12,8 @@ import { PricingConfigPanel } from "@/components/admin/pricing-config-panel";
 import { WeightFinanceSection } from "@/components/admin/weight/weight-finance-section";
 import {
   ArrowUpIcon,
+  BoxIcon,
   ChartIcon,
-  OrdersIcon,
   UsersIcon,
   WalletIcon,
 } from "@/components/admin/icons";
@@ -22,46 +22,11 @@ import {
 
 const TRANSACTIONS_PAGE_SIZE = 5;
 
-type FinanceStats = {
-  totalRevenue: number;
-  grossRevenue: number;
-  discountsGranted: number;
-  netRevenue: number;
-  providerFeesTotal: number;
-  providerNetRevenue: number;
-  averageProviderFeePercentage: number;
-  todayRevenue: number;
-  totalRevenueDelta: number;
-  commissionsEarned: number;
-  commissionsEarnedDelta: number;
-  paidOrders: number;
-  paidOrdersDelta: number;
-  avgTicket: number;
-  avgTicketDelta: number;
-  totalMerchandise: number;
-  todayMerchandise: number;
-  totalSiteRevenue: number;
-  todaySiteRevenue: number;
-  totalDelivery: number;
-  todayDelivery: number;
-  totalMargin: number;
-  todayMargin: number;
-  siteSharePct: number;
-  todaySiteSharePct: number;
-  paidOrdersToday: number;
-  internalSales: number;
-  externalSales: number;
-  internalSalesToday: number;
-  externalSalesToday: number;
-  paidInternalOrders: number;
-  paidExternalOrders: number;
-};
-
 type FinanceChartItem = {
   date: string;
   label: string;
   revenue: number;
-  commission: number;
+  weight: number;
   isToday: boolean;
 };
 
@@ -70,31 +35,14 @@ type FinanceTransaction = {
   orderNumber: string;
   customer: string;
   totalAmount: number;
-  commission: number;
   providerFee: number;
-  providerNetAmount: number;
-  providerFeePercentage: number;
-  providerTransactionType: string | null;
   paymentMethod: string;
   status: FinanceTransactionStatus;
 };
 
 type FinanceKPIs = {
-  avgMargin: number;
-  avgMarginTrend: "up" | "down" | "neutral";
-  conversionRate: number;
-  conversionRateTrend: "up" | "down" | "neutral";
-  avgQuoteTime: number;
-  avgQuoteTimeTrend: "up" | "down" | "neutral";
+  cancellationRate: number;
   cancelledOrders: number;
-  cancelledOrdersTrend: "up" | "down" | "neutral";
-  grossRevenue: number;
-  discountsGranted: number;
-  netRevenue: number;
-  providerFeesTotal: number;
-  providerNetRevenue: number;
-  averageProviderFeePercentage: number;
-  averageDiscountRate: number;
 };
 
 type FinancialDiscountRecord = {
@@ -137,30 +85,22 @@ type PaymentMethodStat = {
   amount: number;
 };
 
-type RevenueByType = {
-  external: number;
-  internal: number;
-  commissions: number;
-};
-
 type CostBreakdown = {
-  siteTax: number;
-  externalCommission: number;
-  delivery: number;
-  insurance: number;
+  shipping: number;
   customs: number;
-  operational: number;
+  insurance: number;
 };
 
 type FinanceOverviewResponse = {
   period: FinancePeriodTotals | null;
-  stats: FinanceStats;
+  today: FinancePeriodTotals | null;
+  allTime: FinancePeriodTotals | null;
+  revenueGrowth: number;
   chart: FinanceChartItem[];
   transactions: FinanceTransaction[];
   kpis: FinanceKPIs;
   topClients: TopClient[];
   methods: PaymentMethodStat[];
-  revenueByType: RevenueByType;
   costBreakdown: CostBreakdown;
 };
 
@@ -311,8 +251,8 @@ function MetricCards({
   }
   if (isLoading || !data) {
     return (
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {Array.from({ length: 4 }).map((_, i) => (
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        {Array.from({ length: 6 }).map((_, i) => (
           <div key={i} className="admin-card animate-pulse p-5">
             <div className="h-24 rounded-2xl bg-[var(--color-background-tertiary)]" />
           </div>
@@ -323,10 +263,10 @@ function MetricCards({
 
   const cards = [
     {
-      label: "Receita bruta",
+      label: "Receita das encomendas",
       value: formatMoney(data.revenue),
       delta: growth,
-      helper: null,
+      helper: "Sem o peso, que é pago à parte",
       Icon: WalletIcon,
       bg: "rgba(232,67,26,0.1)",
       fg: "#E8431A",
@@ -335,7 +275,7 @@ function MetricCards({
       label: "Taxas PaySuite",
       value: formatMoney(data.providerFees),
       delta: null,
-      helper: `${data.providerFeePercentage.toFixed(2)}% da receita bruta`,
+      helper: `${data.providerFeePercentage.toFixed(2)}% da receita das encomendas`,
       Icon: ChartIcon,
       bg: "rgba(217,119,6,0.12)",
       fg: "#D97706",
@@ -353,20 +293,41 @@ function MetricCards({
       fg: "#378ADD",
     },
     {
-      label: "Receita líquida",
+      label: "Receita líquida das encomendas",
       value: formatMoney(data.netRevenue),
       delta: null,
-      helper: "Receita bruta menos taxas e devoluções de produtos",
+      helper: "Receita menos taxas PaySuite e devoluções de produtos",
       Icon: WalletIcon,
       bg: "rgba(99,153,34,0.12)",
       fg: "#639922",
+    },
+    {
+      label: "Cobrança por peso",
+      value: formatMoney(data.weightBalance),
+      delta: null,
+      helper:
+        data.weightRefunded > 0
+          ? `Conferido ${formatMoney(data.weightReceived)}, devolvido ${formatMoney(data.weightRefunded)}`
+          : "Já recebido e conferido",
+      Icon: BoxIcon,
+      bg: "rgba(83,74,183,0.12)",
+      fg: "#534AB7",
+    },
+    {
+      label: "Total recebido",
+      value: formatMoney(data.totalNet),
+      delta: null,
+      helper: "Receita líquida das encomendas mais o peso",
+      Icon: WalletIcon,
+      bg: "rgba(232,67,26,0.1)",
+      fg: "#E8431A",
     },
   ];
 
   return (
     <section className="space-y-3">
       <p className="text-sm text-[var(--color-text-secondary)]">Valores do período: {financePeriodLabel(period)}</p>
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         {cards.map((c) => (
           <article key={c.label} className="admin-card p-5">
             <div className="flex items-start justify-between gap-3">
@@ -384,10 +345,11 @@ function MetricCards({
               {c.value}
             </h3>
             <div className="mt-3">
-              {c.delta === null ? (
-                <p className="text-xs font-semibold text-[var(--color-text-secondary)]">{c.helper}</p>
-              ) : (
-                <DeltaChip value={c.delta} />
+              <p className="text-xs font-semibold text-[var(--color-text-secondary)]">{c.helper}</p>
+              {c.delta === null ? null : (
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-secondary)]">
+                  <DeltaChip value={c.delta} /> face ao período anterior
+                </div>
               )}
             </div>
           </article>
@@ -398,6 +360,11 @@ function MetricCards({
 }
 
 // Bar Chart
+
+/** Um valor pequeno ainda se vê; um dia sem dinheiro não tem barra. */
+function barHeight(value: number, max: number) {
+  return value > 0 ? `${Math.max((value / max) * 100, 4)}%` : "0%";
+}
 
 function BarChart({
   items,
@@ -417,16 +384,16 @@ function BarChart({
   }, [items]);
 
   const max = Math.max(
-    ...(items?.flatMap((i) => [i.revenue, i.commission]) ?? [1]),
+    ...(items?.flatMap((i) => [i.revenue, i.weight]) ?? [1]),
     1,
   );
-  const weekTotal = (items ?? []).reduce((s, i) => s + i.revenue, 0);
+  const weekTotal = (items ?? []).reduce((s, i) => s + i.revenue + i.weight, 0);
 
   return (
     <section className="admin-card p-6">
       <div className="mb-5 flex items-start justify-between gap-3">
         <div>
-          <SectionEyebrow>Receita</SectionEyebrow>
+          <SectionEyebrow>Recebido por dia</SectionEyebrow>
           <SectionTitle>{financePeriodTitle(period)}</SectionTitle>
         </div>
         {isLoading && <PulseDot />}
@@ -438,6 +405,7 @@ function BarChart({
             {items.map((item) => (
               <div
                 key={item.date}
+                title={`${item.label}: encomendas ${formatMoney(item.revenue)}, peso ${formatMoney(item.weight)}`}
                 className="flex h-full flex-1 flex-col items-center"
               >
                 <div className="flex h-full w-full flex-1 items-end gap-0.5">
@@ -445,18 +413,18 @@ function BarChart({
                     className="flex-1 rounded-t-[6px] transition-all duration-700 ease-out"
                     style={{
                       height: animated
-                        ? `${Math.max((item.revenue / max) * 100, 4)}%`
+                        ? barHeight(item.revenue, max)
                         : "0%",
-                      background: item.isToday ? "#1A2744" : "#E8431A",
+                      background: item.isToday ? "#378ADD" : "#E8431A",
                     }}
                   />
                   <div
                     className="flex-1 rounded-t-[6px] transition-all duration-700 ease-out"
                     style={{
                       height: animated
-                        ? `${Math.max((item.commission / max) * 100, 4)}%`
+                        ? barHeight(item.weight, max)
                         : "0%",
-                      background: item.isToday ? "#1A2744" : "#639922",
+                      background: "#534AB7",
                       transitionDelay: "60ms",
                     }}
                   />
@@ -480,26 +448,26 @@ function BarChart({
             <div className="flex items-center gap-2">
               <div className="h-2.5 w-2.5 rounded-sm bg-[#E8431A]" />
               <span className="text-xs text-[var(--color-text-secondary)]">
-                Receita total
+                Encomendas
               </span>
             </div>
             <div className="flex items-center gap-2">
-              <div className="h-2.5 w-2.5 rounded-sm bg-[#639922]" />
+              <div className="h-2.5 w-2.5 rounded-sm bg-[#534AB7]" />
               <span className="text-xs text-[var(--color-text-secondary)]">
-                Comissão
+                Peso
               </span>
             </div>
             <div className="flex items-center gap-2">
-              <div className="h-2.5 w-2.5 rounded-sm bg-[#1A2744]" />
+              <div className="h-2.5 w-2.5 rounded-sm bg-[#378ADD]" />
               <span className="text-xs text-[var(--color-text-secondary)]">
-                Hoje
+                Encomendas de hoje
               </span>
             </div>
           </div>
 
           <div className="mt-4 flex items-center justify-between rounded-xl border border-[var(--color-border)] bg-[var(--color-background-tertiary)] px-4 py-3">
             <span className="text-sm text-[var(--color-text-secondary)]">
-              Total do período
+              Encomendas e peso no período
             </span>
             <strong className="font-[family-name:var(--font-sora)] text-lg text-[var(--color-text-primary)]">
               {formatMoney(weekTotal)}
@@ -524,47 +492,28 @@ function DonutChart({
   period,
   isLoading,
 }: {
-  data: RevenueByType | null;
+  data: FinancePeriodTotals | null;
   period: FinancePeriod;
   isLoading: boolean;
 }) {
-  const total = data ? data.external + data.internal + data.commissions : 0;
-  const extPct = total > 0 ? data!.external / total : 0.6;
-  const intPct = total > 0 ? data!.internal / total : 0.3;
-  const comPct = total > 0 ? data!.commissions / total : 0.1;
+  // O que entrou antes de taxas e devoluções: loja local + encomendas externas + peso. Nada se conta duas vezes.
+  const total = data ? data.revenue + data.weightReceived : 0;
+  const share = (value: number) => (total > 0 ? value / total : 0);
 
   const r = 40;
   const C = 2 * Math.PI * r;
 
   const slices = [
-    {
-      color: "#E8431A",
-      pct: extPct,
-      length: extPct * C,
-      label: "Pedidos externos",
-      value: data?.external ?? 0,
-    },
-    {
-      color: "#639922",
-      pct: intPct,
-      length: intPct * C,
-      label: "Pedidos internos",
-      value: data?.internal ?? 0,
-    },
-    {
-      color: "#378ADD",
-      pct: comPct,
-      length: comPct * C,
-      label: "Comissões",
-      value: data?.commissions ?? 0,
-    },
-  ];
+    { color: "#E8431A", label: "Encomendas externas", value: data?.externalSales ?? 0 },
+    { color: "#639922", label: "Loja local", value: data?.internalSales ?? 0 },
+    { color: "#534AB7", label: "Peso", value: data?.weightReceived ?? 0 },
+  ].map((slice) => ({ ...slice, pct: share(slice.value), length: share(slice.value) * C }));
 
   return (
     <section className="admin-card p-6">
       <div className="mb-5">
         <SectionEyebrow>Distribuição</SectionEyebrow>
-        <SectionTitle>Receita por tipo ({financePeriodLabel(period)})</SectionTitle>
+        <SectionTitle>De onde vem o dinheiro ({financePeriodLabel(period)})</SectionTitle>
       </div>
 
       {isLoading ? (
@@ -605,7 +554,7 @@ function DonutChart({
             </g>
             <text
               x="55"
-              y="51"
+              y="52"
               textAnchor="middle"
               fontSize="8"
               fill="#5b6478"
@@ -613,17 +562,8 @@ function DonutChart({
             >
               Total
             </text>
-            <text
-              x="55"
-              y="63"
-              textAnchor="middle"
-              fontSize="7.5"
-              fill="#0f172a"
-              fontWeight="700"
-            >
-              {total > 0
-                ? `${Math.round(extPct * 100)}% ext`
-                : "—"}
+            <text x="55" y="63" textAnchor="middle" fontSize="7.5" fill="var(--color-text-primary)" fontWeight="700">
+              {total > 0 ? formatMoney(total) : "—"}
             </text>
           </svg>
 
@@ -676,7 +616,7 @@ function TransactionsTable({
     "Nº Pedido",
     "Cliente",
     "Valor total",
-    "Comissão",
+    "Taxa PaySuite",
     "Método",
     "Estado",
   ];
@@ -691,6 +631,9 @@ function TransactionsTable({
         <div>
           <SectionEyebrow>Movimentos</SectionEyebrow>
           <SectionTitle>Transacções recentes</SectionTitle>
+          <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
+            Pagamentos das encomendas. Os do peso estão em «Cobrança por peso».
+          </p>
         </div>
         {isLoading && <PulseDot />}
       </div>
@@ -733,8 +676,8 @@ function TransactionsTable({
                   <td className="px-5 py-3 text-sm font-medium text-[var(--color-text-primary)]">
                     {formatMoney(tx.totalAmount)}
                   </td>
-                  <td className="px-5 py-3 text-sm font-semibold text-[#639922]">
-                    {formatMoney(tx.commission)}
+                  <td className="px-5 py-3 text-sm text-[var(--color-text-secondary)]">
+                    {tx.providerFee > 0 ? formatMoney(tx.providerFee) : "—"}
                   </td>
                   <td className="px-5 py-3 text-sm text-[var(--color-text-secondary)]">
                     {tx.paymentMethod}
@@ -796,80 +739,26 @@ function TransactionsTable({
 
 function KPICards({
   data,
+  allTime,
   isLoading,
 }: {
   data: FinanceKPIs | null;
+  allTime: FinancePeriodTotals | null;
   isLoading: boolean;
 }) {
-  if (isLoading || !data) {
-    return (
-      <section className="admin-card p-6">
-        <div className="mb-5">
-          <SectionEyebrow>Performance</SectionEyebrow>
-          <SectionTitle>Indicadores chave (desde o início)</SectionTitle>
-        </div>
-        <div className="grid grid-cols-2 gap-4">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <div
-              key={i}
-              className="h-28 animate-pulse rounded-[18px] bg-[var(--color-background-tertiary)]"
-            />
-          ))}
-        </div>
-      </section>
-    );
-  }
-
-  const kpis = [
-    {
-      label: "Margem média",
-      value: `${data.avgMargin.toFixed(1)}%`,
-      trend: data.avgMarginTrend,
-      trendText:
-        data.avgMarginTrend === "up"
-          ? "Margem a subir"
-          : data.avgMarginTrend === "down"
-            ? "Margem a descer"
-            : "Margem estável",
-      invertPositive: false,
-    },
-    {
-      label: "Taxa de conversão",
-      value: `${data.conversionRate.toFixed(1)}%`,
-      trend: data.conversionRateTrend,
-      trendText:
-        data.conversionRateTrend === "up"
-          ? "Conversão a subir"
-          : data.conversionRateTrend === "down"
-            ? "Conversão a descer"
-            : "Conversão estável",
-      invertPositive: false,
-    },
-    {
-      label: "Tempo médio de cotação",
-      value: `${data.avgQuoteTime.toFixed(1)}h`,
-      trend: data.avgQuoteTimeTrend,
-      trendText:
-        data.avgQuoteTimeTrend === "down"
-          ? "Tempo a melhorar"
-          : data.avgQuoteTimeTrend === "up"
-            ? "Tempo a aumentar"
-            : "Tempo estável",
-      invertPositive: true,
-    },
-    {
-      label: "Pedidos cancelados",
-      value: String(data.cancelledOrders),
-      trend: data.cancelledOrdersTrend,
-      trendText:
-        data.cancelledOrdersTrend === "down"
-          ? "Cancelamentos a baixar"
-          : data.cancelledOrdersTrend === "up"
-            ? "Cancelamentos a subir"
-            : "Cancelamentos estáveis",
-      invertPositive: true,
-    },
-  ];
+  const kpis =
+    isLoading || !data || !allTime
+      ? null
+      : [
+          {
+            label: "Valor médio por encomenda",
+            value: formatMoney(allTime.orders > 0 ? allTime.revenue / allTime.orders : 0),
+            helper: "Sem o peso",
+          },
+          { label: "Encomendas pagas", value: String(allTime.orders), helper: `${allTime.internalOrders} da loja local` },
+          { label: "Pedidos cancelados", value: String(data.cancelledOrders), helper: "Pagos ou não" },
+          { label: "Taxa de cancelamento", value: `${data.cancellationRate.toFixed(1)}%`, helper: "Do total de pedidos" },
+        ];
 
   return (
     <section className="admin-card p-6">
@@ -878,39 +767,24 @@ function KPICards({
         <SectionTitle>Indicadores chave (desde o início)</SectionTitle>
       </div>
       <div className="grid grid-cols-2 gap-4">
-        {kpis.map((kpi) => {
-          const isGood = kpi.invertPositive
-            ? kpi.trend === "down"
-            : kpi.trend === "up";
-          const isBad = kpi.invertPositive
-            ? kpi.trend === "up"
-            : kpi.trend === "down";
-
-          return (
-            <div
-              key={kpi.label}
-              className="rounded-[18px] bg-[var(--color-background-tertiary)] p-4"
-            >
-              <p className="text-xs font-medium uppercase tracking-[0.14em] text-[var(--color-text-secondary)]">
-                {kpi.label}
-              </p>
-              <p className="mt-2 font-[family-name:var(--font-sora)] text-2xl font-semibold text-[var(--color-text-primary)]">
-                {kpi.value}
-              </p>
-              <p
-                className={`mt-1.5 text-xs font-medium ${
-                  isGood
-                    ? "text-[#15803d]"
-                    : isBad
-                      ? "text-[#dc2626]"
-                      : "text-[var(--color-text-secondary)]"
-                }`}
-              >
-                {kpi.trendText}
-              </p>
-            </div>
-          );
-        })}
+        {kpis
+          ? kpis.map((kpi) => (
+              <div key={kpi.label} className="rounded-[18px] bg-[var(--color-background-tertiary)] p-4">
+                <p className="text-xs font-medium uppercase tracking-[0.14em] text-[var(--color-text-secondary)]">
+                  {kpi.label}
+                </p>
+                <p className="mt-2 font-[family-name:var(--font-sora)] text-2xl font-semibold text-[var(--color-text-primary)]">
+                  {kpi.value}
+                </p>
+                <p className="mt-1.5 text-xs font-medium text-[var(--color-text-secondary)]">{kpi.helper}</p>
+              </div>
+            ))
+          : Array.from({ length: 4 }).map((_, i) => (
+              <div
+                key={i}
+                className={`h-28 rounded-[18px] bg-[var(--color-background-tertiary)] ${isLoading ? "animate-pulse" : ""}`}
+              />
+            ))}
       </div>
     </section>
   );
@@ -1164,10 +1038,18 @@ function DiscountsSection({
   );
 }
 
-// Revenue Breakdown
+// Hoje e desde o início
 
-function RevenueBreakdown({ data, isLoading }: { data: FinanceStats | null; isLoading: boolean }) {
-  if (isLoading || !data) {
+function RevenueBreakdown({
+  today,
+  allTime,
+  isLoading,
+}: {
+  today: FinancePeriodTotals | null;
+  allTime: FinancePeriodTotals | null;
+  isLoading: boolean;
+}) {
+  if (isLoading) {
     return (
       <div className="grid gap-6 xl:grid-cols-2">
         {[0, 1].map((i) => (
@@ -1178,171 +1060,48 @@ function RevenueBreakdown({ data, isLoading }: { data: FinanceStats | null; isLo
       </div>
     );
   }
+  if (!today || !allTime) return null;
 
   const panels = [
-    {
-      title: "Facturação acumulada",
-      copy: "Tudo o que foi confirmado e pago em MZN, desde o início. Sem descontar taxas nem devoluções.",
-      lead: data.totalRevenue,
-      chips: [
-        { label: "Mercadoria comprada", value: data.totalMerchandise },
-        { label: "Taxa do site", value: data.totalSiteRevenue },
-        { label: "Entrega", value: data.totalDelivery },
-        { label: "Margem estimada", value: data.totalMargin, accent: true },
-      ],
-    },
-    {
-      title: "Facturação de hoje",
-      copy: "Leitura do que entrou hoje com base na data real do pagamento.",
-      lead: data.todayRevenue,
-      chips: [
-        { label: "Mercadoria hoje", value: data.todayMerchandise },
-        { label: "Taxa do site hoje", value: data.todaySiteRevenue },
-        { label: "Entrega hoje", value: data.todayDelivery },
-        { label: "Margem hoje", value: data.todayMargin, accent: true },
-      ],
-    },
+    { title: "Hoje", copy: "O que foi pago hoje, já sem taxas PaySuite nem devoluções.", totals: today },
+    { title: "Desde o início", copy: "Tudo o que já foi pago, já sem taxas PaySuite nem devoluções.", totals: allTime },
   ];
 
   return (
     <div className="grid gap-6 xl:grid-cols-2">
-      {panels.map((p) => (
-        <article key={p.title} className="admin-card p-6">
+      {panels.map(({ title, copy, totals }) => (
+        <article key={title} className="admin-card p-6">
           <div className="mb-4">
-            <SectionEyebrow>Receita</SectionEyebrow>
-            <SectionTitle>{p.title}</SectionTitle>
-            <p className="mt-1 text-sm text-[var(--color-text-secondary)]">{p.copy}</p>
+            <SectionEyebrow>Recebido</SectionEyebrow>
+            <SectionTitle>{title}</SectionTitle>
+            <p className="mt-1 text-sm text-[var(--color-text-secondary)]">{copy}</p>
           </div>
-          <div className="mb-4 rounded-[18px] bg-[var(--color-background-tertiary)] px-5 py-4">
-            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[var(--color-text-secondary)]">
-              Entrada total
-            </p>
-            <p className="mt-1 font-[family-name:var(--font-sora)] text-2xl font-semibold text-[var(--color-text-primary)]">
-              {formatMoney(p.lead)}
-            </p>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            {p.chips.map((chip) => (
-              <div
-                key={chip.label}
-                className={`rounded-[14px] border px-4 py-3 ${
-                  chip.accent
-                    ? "border-[rgba(232,67,26,0.22)] bg-[rgba(232,67,26,0.06)]"
-                    : "border-[var(--color-border)] bg-[var(--color-background-tertiary)]"
-                }`}
-              >
-                <p className="text-[11px] font-medium text-[var(--color-text-secondary)]">{chip.label}</p>
-                <p
-                  className={`mt-1 font-[family-name:var(--font-sora)] text-sm font-semibold ${
-                    chip.accent ? "text-[var(--color-danger)]" : "text-[var(--color-text-primary)]"
-                  }`}
-                >
-                  {formatMoney(chip.value)}
-                </p>
+          <dl className="space-y-2.5 text-sm">
+            {[
+              { label: `Encomendas externas (${totals.orders - totals.internalOrders})`, value: totals.externalSales },
+              { label: `Loja local (${totals.internalOrders})`, value: totals.internalSales },
+              { label: "Taxas PaySuite", value: -totals.providerFees },
+              { label: "Devoluções de produtos", value: -totals.refunds },
+              { label: "Peso, menos o devolvido", value: totals.weightBalance },
+            ].map((row) => (
+              <div key={row.label} className="flex items-center justify-between gap-3">
+                <dt className="text-[var(--color-text-secondary)]">{row.label}</dt>
+                {/* O "+ 0" evita mostrar "-0,00". */}
+                <dd className="font-semibold text-[var(--color-text-primary)]">{formatMoney(row.value + 0)}</dd>
               </div>
             ))}
-          </div>
+            <div className="flex items-center justify-between gap-3 border-t border-[var(--color-border)] pt-3">
+              <dt className="font-semibold text-[var(--color-text-primary)]">Total recebido</dt>
+              <dd className="font-[family-name:var(--font-sora)] text-2xl font-semibold text-[var(--color-danger)]">
+                {formatMoney(totals.totalNet)}
+              </dd>
+            </div>
+          </dl>
+          <p className="mt-3 text-xs text-[var(--color-text-secondary)]">
+            À parte, taxas de entrega marcadas nestas encomendas: {formatMoney(totals.delivery)}.
+          </p>
         </article>
       ))}
-    </div>
-  );
-}
-
-// Key Percentages + Channel Split
-
-function KeyPercentagesAndChannels({ data, isLoading }: { data: FinanceStats | null; isLoading: boolean }) {
-  if (isLoading || !data) {
-    return (
-      <div className="grid gap-6 xl:grid-cols-2">
-        {[0, 1].map((i) => (
-          <div key={i} className="admin-card animate-pulse p-6">
-            <div className="h-44 rounded-2xl bg-[var(--color-background-tertiary)]" />
-          </div>
-        ))}
-      </div>
-    );
-  }
-
-  return (
-    <div className="grid gap-6 xl:grid-cols-2">
-      {/* Percentagens chave */}
-      <article className="admin-card p-6">
-        <div className="mb-4">
-          <SectionEyebrow>Métricas</SectionEyebrow>
-          <SectionTitle>Percentagens chave</SectionTitle>
-          <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
-            Mostra quanto da facturação está a vir da taxa do site.
-          </p>
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          {[
-            { label: "Peso da taxa no total", value: `${data.siteSharePct.toFixed(2)}%` },
-            { label: "Peso da taxa hoje", value: `${data.todaySiteSharePct.toFixed(2)}%` },
-            { label: "Ticket médio", value: formatMoney(data.avgTicket) },
-            { label: "Pedidos pagos hoje", value: String(data.paidOrdersToday) },
-          ].map((item) => (
-            <div
-              key={item.label}
-              className="rounded-[14px] border border-[var(--color-border)] bg-[var(--color-background-tertiary)] px-4 py-3"
-            >
-              <p className="text-[11px] font-medium text-[var(--color-text-secondary)]">{item.label}</p>
-              <p className="mt-1 font-[family-name:var(--font-sora)] text-sm font-semibold text-[var(--color-text-primary)]">
-                {item.value}
-              </p>
-            </div>
-          ))}
-        </div>
-      </article>
-
-      {/* Loja vs encomendas */}
-      <article className="admin-card p-6">
-        <div className="mb-4">
-          <SectionEyebrow>Canais</SectionEyebrow>
-          <SectionTitle>Loja vs encomendas</SectionTitle>
-          <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
-            Ajuda a perceber qual canal está a puxar o caixa.
-          </p>
-        </div>
-        <div className="grid grid-cols-2 gap-4">
-          {[
-            {
-              label: "Loja interna",
-              total: data.internalSales,
-              today: data.internalSalesToday,
-              orders: data.paidInternalOrders,
-              color: "#639922",
-            },
-            {
-              label: "Encomendas externas",
-              total: data.externalSales,
-              today: data.externalSalesToday,
-              orders: data.paidExternalOrders,
-              color: "#E8431A",
-            },
-          ].map((ch) => (
-            <div
-              key={ch.label}
-              className="rounded-[14px] border border-[var(--color-border)] bg-[var(--color-background-tertiary)] px-4 py-4"
-            >
-              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-text-secondary)]">
-                {ch.label}
-              </p>
-              <p
-                className="mt-2 font-[family-name:var(--font-sora)] text-lg font-semibold"
-                style={{ color: ch.color }}
-              >
-                {formatMoney(ch.total)}
-              </p>
-              <p className="mt-2 text-xs text-[var(--color-text-secondary)]">
-                Hoje: <span className="font-semibold text-[var(--color-text-primary)]">{formatMoney(ch.today)}</span>
-              </p>
-              <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
-                Pedidos pagos: <span className="font-semibold text-[var(--color-text-primary)]">{ch.orders}</span>
-              </p>
-            </div>
-          ))}
-        </div>
-      </article>
     </div>
   );
 }
@@ -1366,7 +1125,7 @@ function GuidanceSections() {
             {
               badge: "MZN",
               title: "Preço final para caixa e vendas",
-              copy: "Tudo o que aparece nesta página como facturação, taxa do site, entrega e margem está em metical.",
+              copy: "Todos os valores desta página estão em metical, incluindo o peso e as taxas de entrega.",
             },
             {
               badge: "ZAR",
@@ -1409,7 +1168,7 @@ function GuidanceSections() {
             {
               step: "1",
               title: "Vendas e caixa",
-              copy: "Olhar sempre para MZN em facturação total, facturação de hoje e ticket médio.",
+              copy: "Olhar para «Total recebido»: junta as encomendas e o peso, já sem taxas nem devoluções.",
             },
             {
               step: "2",
@@ -1418,8 +1177,8 @@ function GuidanceSections() {
             },
             {
               step: "3",
-              title: "Avaliar margem",
-              copy: "Usar margem estimada para perceber quanto sobra depois da mercadoria.",
+              title: "Conferir o peso",
+              copy: "Ver em «Cobrança por peso» o que falta conferir e o que ainda está por receber.",
             },
             {
               step: "4",
@@ -1498,9 +1257,11 @@ function parseMoneyInput(value: string) {
 
 function CostBreakdownSection({
   data,
+  allTime,
   isLoading,
 }: {
   data: CostBreakdown | null;
+  allTime: FinancePeriodTotals | null;
   isLoading: boolean;
 }) {
   const [entries, setEntries] = useState<TreasuryEntry[]>(() => {
@@ -1558,48 +1319,33 @@ function CostBreakdownSection({
   const totalTreasuryOut = entries.reduce((sum, entry) => sum + entry.amount, 0);
   const costItems = [
     {
-      label: "Taxa do site",
-      copy: "Comissão cobrada a todos os pedidos confirmados.",
-      value: data?.siteTax ?? 0,
+      label: "Entrega da loja oficial e envio",
+      copy: "Cobrado nas encomendas externas pagas para trazer o produto.",
+      value: data?.shipping ?? 0,
       color: "#E8431A",
     },
     {
-      label: "Comissão de pedidos externos",
-      copy: "Parcela da taxa do site gerada nas cotações externas pagas.",
-      value: data?.externalCommission ?? 0,
-      color: "#378ADD",
-    },
-    {
-      label: "Delivery",
-      copy: "Taxas de entrega cobradas em pedidos pagos e confirmados.",
-      value: data?.delivery ?? 0,
-      color: "#15803d",
-    },
-    {
-      label: "Seguro e risco",
-      copy: "Provisão para cobrir devoluções e risco de perda em encomendas.",
-      value: data?.insurance ?? 0,
-      color: "#534AB7",
-    },
-    {
       label: "Alfândegas",
-      copy: "Custos de importação pagos convertidos para metical.",
+      copy: "Cobrado nas encomendas externas pagas, em metical.",
       value: data?.customs ?? 0,
       color: "#854F0B",
     },
     {
-      label: "Taxa das alfândegas sul-africana",
-      copy: "Taxa das alfândegas sul-africana provisionada nas cotações externas.",
-      value: data?.operational ?? 0,
-      color: "#639922",
+      label: "Reserva para devoluções",
+      copy: "Provisão para devoluções e perdas nas encomendas externas pagas.",
+      value: data?.insurance ?? 0,
+      color: "#534AB7",
+    },
+    {
+      label: "Taxas de entrega",
+      copy: "Marcadas nas encomendas pagas. Cobradas à parte, fora da receita.",
+      value: allTime?.delivery ?? 0,
+      color: "#15803d",
     },
   ];
 
-  const controlledBase =
-    (data?.siteTax ?? 0) + (data?.delivery ?? 0);
-  const reservedCost =
-    (data?.insurance ?? 0) + (data?.customs ?? 0) + (data?.operational ?? 0);
-  const estimatedAvailable = controlledBase - reservedCost - totalTreasuryOut;
+  const totalIn = allTime?.totalNet ?? 0;
+  const estimatedAvailable = totalIn - totalTreasuryOut;
   const lastEntry = entries.length > 0 ? entries[entries.length - 1] : null;
 
   return (
@@ -1608,13 +1354,13 @@ function CostBreakdownSection({
         <SectionEyebrow>Tesouraria</SectionEyebrow>
         <SectionTitle>Custos e retiradas sob controlo (desde o início)</SectionTitle>
         <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
-          Junta a leitura da operação com o registo de saídas para controlar caixa, contas e retiradas num só lugar.
+          Os três primeiros valores já estão dentro da receita das encomendas: servem para pagar esses custos.
         </p>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {isLoading
-          ? Array.from({ length: 6 }).map((_, i) => (
+          ? Array.from({ length: 4 }).map((_, i) => (
               <div key={i} className="admin-card animate-pulse p-5">
                 <div className="h-20 rounded-xl bg-[var(--color-background-tertiary)]" />
               </div>
@@ -1641,23 +1387,23 @@ function CostBreakdownSection({
       <div className="grid gap-4 md:grid-cols-3">
         {[
           {
-            label: "Base controlada",
-            value: controlledBase,
-            copy: "Taxa do site e delivery acumulados, sem duplicar detalhes internos.",
+            label: "Total recebido",
+            value: totalIn,
+            copy: "Encomendas e peso, já sem taxas PaySuite nem devoluções.",
             tone: "text-[var(--color-text-primary)]",
           },
           {
             label: "Saídas registadas",
             value: totalTreasuryOut,
-            copy: "Movimentos manuais de retirada e despesa.",
+            copy: "Retiradas e despesas lançadas abaixo, só neste navegador.",
             tone: "text-[var(--color-danger)]",
           },
           {
             label: "Saldo estimado",
             value: estimatedAvailable,
             copy: lastEntry
-              ? `Último movimento em ${new Date(lastEntry.addedAt).toLocaleDateString("pt-PT")}.`
-              : "Sem movimentos manuais registados.",
+              ? `Recebido menos saídas. Último movimento em ${new Date(lastEntry.addedAt).toLocaleDateString("pt-PT")}.`
+              : "Recebido menos as saídas registadas.",
             tone: estimatedAvailable >= 0 ? "text-[#15803d]" : "text-[#dc2626]",
           },
         ].map((item) => (
@@ -2060,14 +1806,15 @@ export function FinanceView() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState("");
 
-  const [stats, setStats] = useState<FinanceStats | null>(null);
+  const [growth, setGrowth] = useState(0);
+  const [today, setToday] = useState<FinancePeriodTotals | null>(null);
+  const [allTime, setAllTime] = useState<FinancePeriodTotals | null>(null);
   const [periodTotals, setPeriodTotals] = useState<FinancePeriodTotals | null>(null);
   const [chart, setChart] = useState<FinanceChartItem[] | null>(null);
   const [transactions, setTransactions] = useState<FinanceTransaction[] | null>(null);
   const [kpis, setKpis] = useState<FinanceKPIs | null>(null);
   const [topClients, setTopClients] = useState<TopClient[] | null>(null);
   const [methods, setMethods] = useState<PaymentMethodStat[] | null>(null);
-  const [revenueByType, setRevenueByType] = useState<RevenueByType | null>(null);
   const [costBreakdown, setCostBreakdown] = useState<CostBreakdown | null>(null);
   const [discountSummary, setDiscountSummary] = useState<FinancialDiscountSummary | null>(null);
   const [discountRecords, setDiscountRecords] = useState<FinancialDiscountRecord[] | null>(null);
@@ -2082,14 +1829,15 @@ export function FinanceView() {
         adminApiFetch<FinancialDiscountSummary>("/api/admin/finance/discounts/summary"),
       ]);
 
-      setStats(payload.stats);
+      setGrowth(payload.revenueGrowth);
+      setToday(payload.today);
+      setAllTime(payload.allTime);
       setPeriodTotals(payload.period);
       setChart(payload.chart);
       setTransactions(payload.transactions);
       setKpis(payload.kpis);
       setTopClients(payload.topClients);
       setMethods(payload.methods);
-      setRevenueByType(payload.revenueByType);
       setCostBreakdown(payload.costBreakdown);
       setDiscountRecords(discountsPayload);
       setDiscountSummary(discountSummaryPayload);
@@ -2198,31 +1946,29 @@ export function FinanceView() {
         </div>
       )}
 
-      <MetricCards data={periodTotals} growth={stats?.totalRevenueDelta ?? 0} period={period} isLoading={isLoading} />
+      <MetricCards data={periodTotals} growth={growth} period={period} isLoading={isLoading} />
 
       <WeightFinanceSection period={period} />
 
       <DiscountsSection summary={discountSummary} records={discountRecords} isLoading={isLoading} />
 
-      <RevenueBreakdown data={stats} isLoading={isLoading} />
-
-      <KeyPercentagesAndChannels data={stats} isLoading={isLoading} />
+      <RevenueBreakdown today={today} allTime={allTime} isLoading={isLoading} />
 
       <div className="grid gap-6 xl:grid-cols-[1.5fr_1fr]">
         <BarChart items={chart} period={period} isLoading={isLoading} />
-        <DonutChart data={revenueByType} period={period} isLoading={isLoading} />
+        <DonutChart data={periodTotals} period={period} isLoading={isLoading} />
       </div>
 
       <TransactionsTable transactions={transactions} isLoading={isLoading} />
 
       <div className="grid gap-6 xl:grid-cols-2">
-        <KPICards data={kpis} isLoading={isLoading} />
+        <KPICards data={kpis} allTime={allTime} isLoading={isLoading} />
         <TopClients clients={topClients} isLoading={isLoading} />
       </div>
 
       <PaymentMethods methods={methods} isLoading={isLoading} />
 
-      <CostBreakdownSection data={costBreakdown} isLoading={isLoading} />
+      <CostBreakdownSection data={costBreakdown} allTime={allTime} isLoading={isLoading} />
 
       <ExchangeRatesPanel />
 

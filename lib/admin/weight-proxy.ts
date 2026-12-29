@@ -34,6 +34,7 @@ const WEIGHT_RULES: Record<WeightProxyMethod, RegExp[]> = {
     "settlement-reviews/pending",
     "payments/pending",
     "charges/overdue",
+    "open-orders",
   ]),
   POST: compile([
     "orders/:id/packages",
