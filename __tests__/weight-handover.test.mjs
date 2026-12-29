@@ -15,7 +15,7 @@ register(
     `),
 );
 
-const { handoverChoiceLabel, handoverSteps, noticeStatus, weightArrivalNoticePath, weightCloseWithoutWeighingPath, weightTotals } = await import("../lib/admin/weight-billing.ts");
+const { counterStatus, weightOrderLookupPath, handoverChoiceLabel, handoverSteps, noticeStatus, weightArrivalNoticePath, weightCloseWithoutWeighingPath, weightTotals } = await import("../lib/admin/weight-billing.ts");
 const { resolveWeightBackendPath } = await import("../lib/admin/weight-proxy.ts");
 const { getAvailableOrderActions, getOrderActionHint } = await import("../lib/admin/order-actions.ts");
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
@@ -114,4 +114,33 @@ test("pagina do peso: fechar a pesagem tambem cobra, e o raro fica em Outras opc
   assert.match(finish, /A pesagem ficou fechada, mas a cobrança não foi criada/);
   assert.match(finish, /exceptional\s+\? \[\{ name: "reason"[^\]]*required: true/);
   assert.match(page, /Outras opções/);
+});
+
+test("balcao: so sai o que esta pago, e diz porque e que o resto nao sai", () => {
+  const paid = { id: 1, packageNo: 1, physicalStatus: "RECEIVED", billingStatus: "PAID", pickupStatus: "AWAITING_PICKUP", readyForPickup: true, weightKg: 1.5, ratePerKg: 300, amountMzn: 450 };
+  const unpaid = { ...paid, id: 2, packageNo: 2, billingStatus: "UNBILLED", readyForPickup: false };
+  const allowed = [{ operation: "HAND_OVER_PACKAGES", label: "x", exceptional: false }];
+  const order = (packages, extra = {}) => view("ARRIVED", { summary: { ...summary, totalAmountMzn: 0, toPayMzn: 0 } }, { orderId: 7, packages, packageCount: packages.length, charges: [], waivers: [], minimum: null, allowedOperations: allowed, ...extra });
+  const ids = (value) => counterStatus(value).ready.map((pkg) => pkg.id);
+  assert.deepEqual([ids(order([paid])), counterStatus(order([paid])).problem], [[1], null]);
+  assert.deepEqual(ids(order([unpaid])), []);
+  assert.match(counterStatus(order([unpaid])).problem, /Falta pagar 450,00/);
+  assert.deepEqual(ids(order([paid, unpaid])), [1]);
+  assert.match(counterStatus(order([paid, unpaid])).problem, /1 pacote fica na sede/);
+  assert.match(counterStatus(order([])).problem, /ainda não foi pesada/);
+  assert.match(counterStatus(order([{ ...paid, pickupStatus: "PICKED_UP" }])).problem, /já foram entregues/);
+  assert.deepEqual(ids(order([paid], { pickupBlockedByRefund: true })), []);
+  assert.deepEqual(ids(order([paid], { allowedOperations: [] })), []);
+  assert.match(counterStatus(order([paid], { allowedOperations: [] })).problem, /cargo não entrega/);
+});
+
+test("balcao: o codigo do cliente segue no corpo do pedido, nunca no endereco", () => {
+  assert.equal(weightOrderLookupPath, "/api/admin/weight/order-lookup");
+  assert.equal(resolveWeightBackendPath("POST", ["order-lookup"]), "/admin/weight/order-lookup");
+  assert.equal(resolveWeightBackendPath("GET", ["order-lookup"]), null);
+  assert.equal(resolveWeightBackendPath("POST", ["order-lookup", "1"]), null);
+  const desk = read("components/admin/weight/weight-counter-desk.tsx");
+  assert.deepEqual(desk.match(/billingWrite(<[^>]*>)?\([^,]+/g), ["billingWrite<WeightOrderLookup>(weightOrderLookupPath"]);
+  assert.doesNotMatch(desk, /localStorage|sessionStorage|searchParams|console\./);
+  assert.match(read("components/admin/weight/weight-overview-view.tsx"), /<CounterDesk canHandOver=/);
 });

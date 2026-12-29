@@ -711,10 +711,41 @@ export function rateTiming(rate: WeightRateView, current: WeightRateView | null,
   return Number.isFinite(from) && from > now ? "future" : "past";
 }
 
-/** Valida o número de encomenda escrito na visão geral. */
-export function parseOrderIdInput(raw: string) {
-  const value = raw.trim().replace(/^#/, "");
-  return ID.test(value) && Number(value) > 0 ? value : null;
+// ───────────────────────────── balcão: encontrar a encomenda ─────────────────────────────
+
+/** Procura pelo código que o cliente mostra ou pelo número da encomenda — JSON {query}. Não altera nada. */
+export const weightOrderLookupPath = `${WEIGHT_API}/order-lookup`;
+
+/** byPickupCode: era o código do cliente. customerName só vem nesse caso. */
+export type WeightOrderLookup = { orderId: number; orderCode: string | null; byPickupCode: boolean; customerName: string | null };
+
+/** Quem entrega pacotes no balcão (a autorização é sempre do backend). */
+export const WEIGHT_COUNTER_ROLES = ["ORDER_MANAGER", "ADMIN", "SUPER_ADMIN"] as const;
+
+/**
+ * O que a pessoa do balcão pode fazer com esta encomenda: os pacotes que já podem sair, e porque é que os outros não.
+ * ready = pode entregar agora; problem = o que dizer ao cliente quando não pode (ou quando só sai uma parte).
+ */
+export function counterStatus(view: WeightOrderView): { ready: WeightPackageView[]; problem: string | null } {
+  const packages = activePackages(view);
+  const waiting = packages.filter((pkg) => pkg.pickupStatus === "AWAITING_PICKUP");
+  const ready = pickupActions(view).handOver ? pickablePackages(view) : [];
+  if (packages.length === 0) return { ready: [], problem: "Esta encomenda ainda não foi pesada." };
+  if (waiting.length === 0) return { ready: [], problem: "Todos os pacotes desta encomenda já foram entregues." };
+  if (view.pickupBlockedByRefund) return { ready: [], problem: "Não entregar: a encomenda foi cancelada e há uma devolução do peso." };
+  const held = waiting.length - ready.length;
+  if (held === 0) return { ready, problem: null };
+  if (pickablePackages(view).length > ready.length) return { ready, problem: "O seu cargo não entrega pacotes." };
+  const totals = weightTotals(view);
+  const due = totals.toChargeMzn === null ? null : totals.toChargeMzn + Number(view.handover?.summary?.toPayMzn ?? 0);
+  const amount = due && due > 0 ? ` ${due.toLocaleString("pt-PT", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MZN` : "";
+  const review = view.handover?.summary?.proofUnderReview ? " Há um comprovativo à espera das Finanças." : "";
+  return {
+    ready,
+    problem: ready.length > 0
+      ? `Falta pagar${amount}: ${held === 1 ? "1 pacote fica" : `${held} pacotes ficam`} na sede.${review}`
+      : `Falta pagar${amount}. Só se entrega depois do pagamento confirmado.${review}`,
+  };
 }
 
 // ───────────────────────────── recepção de pacotes (fase 2) ─────────────────────────────

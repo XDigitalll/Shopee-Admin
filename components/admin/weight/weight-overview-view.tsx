@@ -1,12 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 
-import { ActionDialog, EmptyNote, Fact, Section, dateTime, money, primaryButton, smallButton, type ActionRequest } from "@/components/admin/billing/ui";
-import { ActionError, AdminBanner } from "@/components/admin/feedback-state";
+import { ActionDialog, EmptyNote, Fact, Section, dateTime, money, smallButton, type ActionRequest } from "@/components/admin/billing/ui";
+import { AdminBanner } from "@/components/admin/feedback-state";
 import { WeightLoadError, WeightLoading, useWeightResource } from "@/components/admin/weight/weight-common";
+import { CounterDesk } from "@/components/admin/weight/weight-counter-desk";
 import { WeightCustomerMessages } from "@/components/admin/weight/weight-notifications-view";
 import { OpenWeightOrders, OverdueCharges, PendingPayments } from "@/components/admin/weight/weight-queues";
 import { WeightSwitch } from "@/components/admin/weight/weight-switch-view";
@@ -15,6 +15,7 @@ import { WeightTierTable } from "@/components/admin/weight/weight-tier-table";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { canPerform, hasPermission } from "@/lib/admin/permissions";
 import {
+  WEIGHT_COUNTER_ROLES,
   WEIGHT_FINANCE_QUEUE_READERS,
   WEIGHT_OVERDUE_READERS,
   WEIGHT_TEAM_CASH_ROLES,
@@ -22,7 +23,6 @@ import {
   canResolveShortfall,
   formatKg,
   signedDifference,
-  parseOrderIdInput,
   weightOrderPagePath,
   weightPendingCorrectionsPath,
   weightPendingReviewsPath,
@@ -36,7 +36,7 @@ import {
   type WeightShortfallView,
 } from "@/lib/admin/weight-billing";
 
-/** Visão geral do módulo (fase 1: abrir uma encomenda e ver a tarifa em vigor). */
+/** Visão geral do módulo (balcão, encomendas em curso, tarifa e filas da equipa). */
 export function WeightOverviewView() {
   const { profile } = useAdminAuth();
   const canReadRates = hasPermission(profile, "weightRates");
@@ -63,8 +63,8 @@ export function WeightOverviewView() {
         </p>
       </header>
 
+      <CounterDesk canHandOver={canPerform(profile, WEIGHT_COUNTER_ROLES)} />
       {canSeeOverdue ? <OpenWeightOrders /> : null}
-      <OpenOrder />
       {canReadRates ? <CurrentRate /> : null}
       {canSeeFinanceQueues ? <PendingPayments /> : null}
       {canSeeOverdue ? <OverdueCharges /> : null}
@@ -75,57 +75,6 @@ export function WeightOverviewView() {
       {isSuperAdmin ? <WeightSwitch /> : null}
       {isSuperAdmin ? <WeightCustomerMessages /> : null}
     </div>
-  );
-}
-
-function OpenOrder() {
-  const router = useRouter();
-  const [value, setValue] = useState("");
-  const [error, setError] = useState("");
-
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    const id = parseOrderIdInput(value);
-    if (!id) {
-      setError("Indique o número interno da encomenda (só algarismos).");
-      return;
-    }
-    setError("");
-    router.push(weightOrderPagePath(id));
-  }
-
-  return (
-    <Section title="Abrir uma encomenda" description="Consulte pacotes, cobranças e pagamentos de uma encomenda com cobrança por peso.">
-      {/* Campo e botão na mesma linha (mesma altura); a ajuda fica por baixo, para não desalinhar o botão. */}
-      <form onSubmit={submit} className="max-w-md text-sm">
-        <label htmlFor="weight-order-id" className="font-semibold text-[var(--color-text-primary)]">
-          Número da encomenda
-        </label>
-        <div className="mt-1.5 flex items-stretch gap-3">
-          <input
-            id="weight-order-id"
-            className="admin-input min-w-0 flex-1"
-            inputMode="numeric"
-            value={value}
-            onChange={(event) => setValue(event.target.value)}
-            placeholder="Ex.: 1234"
-            aria-invalid={Boolean(error)}
-            aria-describedby="weight-order-id-hint"
-          />
-          <button type="submit" className={`${primaryButton} shrink-0`}>
-            Abrir
-          </button>
-        </div>
-        <p id="weight-order-id-hint" className="mt-1 text-xs text-[var(--color-text-secondary)]">
-          O número interno (ID) que aparece no detalhe da encomenda.
-        </p>
-      </form>
-      {error ? (
-        <div className="mt-3">
-          <ActionError message={error} />
-        </div>
-      ) : null}
-    </Section>
   );
 }
 
