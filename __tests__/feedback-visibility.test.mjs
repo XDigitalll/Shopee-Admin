@@ -52,3 +52,23 @@ test("os ecras com janelas mostram o resultado das accoes no aviso flutuante", (
     assert.match(readFileSync(join(root, `components/admin/${name}.tsx`), "utf8"), /<AdminFeedbackDock/, name);
   }
 });
+
+test("todas as janelas desfocam o que esta por tras", () => {
+  let windows = 0;
+  for (const path of files) {
+    const source = readFileSync(path, "utf8");
+    for (const match of source.matchAll(/className=\{?["`]([^"`]*\bfixed\b[^"`]*\binset-0\b[^"`]*)/g)) {
+      windows += 1;
+      // O fundo pode ser a propria camada ou, nas gavetas, o botao que a cobre (logo a seguir).
+      const next = source.slice(match.index, match.index + 700);
+      assert.ok(/backdrop-blur/.test(match[1]) || /absolute inset-0 bg-black\/\d+ backdrop-blur/.test(next) || /open \? "[^"]*backdrop-blur/.test(next),
+        `${path}: janela sem desfoque (${match[1]})`);
+    }
+  }
+  assert.ok(windows >= 20, `so ${windows} janelas encontradas`);
+});
+
+test("um toque fora nao fecha uma janela com campos", () => {
+  assert.match(feedback, /onClick=\{form \? undefined : onCancel\}/);
+  assert.match(readFileSync(join(root, "components/admin/billing/ui.tsx"), "utf8"), /form=\{visible\.length > 0\}/);
+});

@@ -146,7 +146,7 @@ function DetailDrawer({
       <button
         type="button"
         onClick={onClose}
-        className="absolute inset-0 bg-black/30"
+        className="absolute inset-0 bg-black/30 backdrop-blur-sm"
         aria-label="Fechar"
       />
       <aside className="relative ml-auto flex h-full w-full max-w-lg flex-col overflow-y-auto bg-[var(--color-background-secondary)] shadow-2xl">

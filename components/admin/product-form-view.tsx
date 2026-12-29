@@ -3463,7 +3463,7 @@ export function ProductFormView({ productId }: ProductFormViewProps) {
       </div>
 
       {specPasteOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4 py-6">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4 py-6 backdrop-blur-sm">
           <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[var(--color-border)] bg-[var(--color-background)] shadow-2xl">
             <div className="flex items-start justify-between gap-4 border-b border-[var(--color-border)] px-5 py-4">
               <div>

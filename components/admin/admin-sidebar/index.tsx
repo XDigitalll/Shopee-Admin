@@ -190,7 +190,7 @@ function ChangePasswordModal({
   }
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/55 px-4" onClick={onClose}>
+    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/55 px-4 backdrop-blur-sm" onClick={onClose}>
       <div
         className="w-full max-w-md rounded-[28px] border border-white/10 bg-[#111827] p-6 text-white shadow-2xl"
         onClick={(event) => event.stopPropagation()}

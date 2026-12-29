@@ -1548,7 +1548,7 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
       </div>
 
       {correctionDialogOpen ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 px-4 py-6">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 px-4 py-6 backdrop-blur-sm">
           <div className="w-full max-w-lg rounded-[28px] border border-[var(--color-border)] bg-[var(--color-surface)] p-6 shadow-2xl">
             <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--color-danger)]">Pedido de correcao</p>
             <h2 className="mt-2 font-[family-name:var(--font-sora)] text-2xl font-semibold text-[var(--color-text-primary)]">
@@ -1597,7 +1597,7 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
 
       {confirmPurchaseOpen ? (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center px-4 pb-4 pt-6 sm:items-center sm:pb-6"
+          className="fixed inset-0 z-50 flex items-end justify-center px-4 pb-4 pt-6 sm:items-center sm:pb-6 backdrop-blur-sm"
           style={{ animation: "overlay-in 0.18s ease both", background: "rgba(0,0,0,0.72)" }}
           onClick={(e) => { if (e.target === e.currentTarget && !isConfirmingPurchase) setConfirmPurchaseOpen(false); }}
         >
@@ -1696,7 +1696,7 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
 
       {publishProofOpen ? (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center px-4 pb-4 pt-6 sm:items-center sm:pb-6"
+          className="fixed inset-0 z-50 flex items-end justify-center px-4 pb-4 pt-6 sm:items-center sm:pb-6 backdrop-blur-sm"
           style={{ animation: "overlay-in 0.18s ease both", background: "rgba(0,0,0,0.72)" }}
           onClick={(e) => { if (e.target === e.currentTarget && !isPublishingProof) setPublishProofOpen(false); }}
         >
@@ -1841,7 +1841,7 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
       ) : null}
 
       {reversalDialogOpen && statusReversal?.allowed ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 px-4 py-6">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 px-4 py-6 backdrop-blur-sm">
           <div className="w-full max-w-lg rounded-[28px] border border-[var(--color-border)] bg-[var(--color-surface)] p-6 shadow-2xl">
             <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--color-danger)]">Reversao controlada</p>
             <h2 className="mt-2 font-[family-name:var(--font-sora)] text-2xl font-semibold text-[var(--color-text-primary)]">

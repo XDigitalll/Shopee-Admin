@@ -1939,7 +1939,7 @@ export function DeliveryActiveView() {
       )}
 
       {collectionModal ? (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-[rgba(15,23,42,0.58)] px-3 py-4 sm:px-4 sm:py-6" onClick={() => setCollectionModal(null)}>
+        <div className="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-[rgba(15,23,42,0.58)] px-3 py-4 sm:px-4 sm:py-6 backdrop-blur-sm" onClick={() => setCollectionModal(null)}>
           <div
             role="dialog"
             aria-modal="true"

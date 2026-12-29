@@ -86,7 +86,7 @@ export function MediaLibraryView() {
       {/* Preview modal */}
       {preview && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-6"
+          className="fixed inset-0 z-50 flex items-center justify-center p-6 backdrop-blur-sm"
           style={{ background: "rgba(0,0,0,0.85)" }}
           onClick={() => setPreview(null)}
         >

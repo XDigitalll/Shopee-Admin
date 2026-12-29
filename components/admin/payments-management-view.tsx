@@ -615,7 +615,7 @@ function SubmissionDrawer({
           }
         }}
         disabled={isProcessing}
-        className="absolute inset-0 bg-black/35"
+        className="absolute inset-0 bg-black/35 backdrop-blur-sm"
       />
       <aside className="absolute inset-y-0 right-0 flex w-full max-w-2xl flex-col border-l border-[var(--color-border)] bg-[var(--color-background-secondary)] shadow-[0_0_80px_rgba(0,0,0,0.24)]">
       <ProcessingOverlay visible={isProcessing} />
