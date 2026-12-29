@@ -34,7 +34,7 @@ describe("catalog imported product pricing", () => {
     assert.match(modal, /Automático pela rota/);
     assert.match(modal, /Taxa utilizada/);
     assert.match(modal, /Alfândega/);
-    assert.match(modal, /Comissão/);
+    assert.doesNotMatch(view, /Comissão|commissionValue|commissionMode|sitePercent/);
     assert.doesNotMatch(modal, /onChange=\{\(event\) => onChange\(\{ \.\.\.form, exchangeRateSnapshot/);
     assert.doesNotMatch(modal, /onChange=\{\(event\) => onChange\(\{ \.\.\.form, customsCost/);
     assert.doesNotMatch(modal, /onChange=\{\(event\) => onChange\(\{ \.\.\.form, commissionValue/);
@@ -62,7 +62,20 @@ describe("catalog imported product pricing", () => {
     assert.match(service, /pricingCalculationService\.calculateRouteQuote\(quote\)/);
     assert.match(service, /totals\.shippingMzn\(\)/);
     assert.match(service, /totals\.customsMzn\(\)/);
-    assert.match(service, /totals\.siteMzn\(\)/);
-    assert.match(service, /product\.setFinalPrice\(money\(productMzn\.add\(shipping\)\.add\(customs\)\.add\(commission\)\)\)/);
+    assert.doesNotMatch(service, /siteMzn|getSitePercent/);
+    assert.match(service, /product\.setFinalPrice\(money\(productMzn\.add\(shipping\)\.add\(customs\)\.add\(includedWeightCost\(request\)\)\)\)/);
+  });
+
+  it("adds the known weight to the price, or leaves it to be paid on arrival", () => {
+    const view = read("components/admin/catalog-admin-view.tsx");
+    const controller = read("catalog/controller/CatalogAdminController.java", backendRoot);
+
+    assert.match(controller, /@GetMapping\("\/weight-rate"\)/);
+    assert.match(view, /"\/api\/admin\/catalog\/weight-rate"/);
+    assert.match(view, /form\.weightChargedOnArrival \|\| !options\?\.weightTiers\?\.length\s*\? null\s*: estimatePackageAmount/);
+    assert.match(view, /productMzn \+ shippingMzn \+ customsMzn \+ weightMzn/);
+    assert.match(view, /title: "Sei o peso"/);
+    assert.match(view, /title: "Não sei o peso"/);
+    assert.match(view, /weightChargedOnArrival: form\.pricingMode === "FIXED_PRICE" \? form\.weightChargedOnArrival : null/);
   });
 });
